@@ -30,9 +30,6 @@
   --red-ink: #a42c2d;
   --red-soft: #f6f3f2;
 
-  --green: #4da578;
-  --green-soft: #eef5f0;
-
   /* Type */
   --font-sans: "Mallos Serif", Georgia, "Times New Roman", serif;
   --font-mono: "Commit Mono", "SFMono-Regular", ui-monospace, Menlo, Monaco, Consolas, monospace;
@@ -72,9 +69,6 @@
   --red: #ea5a56;
   --red-ink: #ea5a56;
   --red-soft: #2e1a19;
-
-  --green: #4da578;
-  --green-soft: #17251c;
 
   --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.4);
   --shadow-float: 0 8px 24px rgba(0, 0, 0, 0.55);
@@ -311,7 +305,7 @@ tr.expand-row > td { padding: 0; }
 .badge.ok { background: var(--blue-soft); color: var(--blue-ink); }
 .badge.err { background: var(--red-soft); color: var(--red-ink); }
 .badge.warn { background: var(--surface-2); color: var(--ink-2); border: 1px solid var(--rule-strong); }
-.badge.success { background: var(--green-soft); color: var(--green); }
+.badge.success { background: var(--blue-soft); color: var(--blue-ink); }
 
 .switch { position: relative; display: inline-block; width: 34px; height: 19px; }
 .switch input { opacity: 0; width: 0; height: 0; }
@@ -426,7 +420,7 @@ select { cursor: pointer; }
 }
 .theme-seg button.active { background: var(--surface); color: var(--ink); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.1); }
 
-.banner { color: var(--green); font-size: 13px; font-family: var(--font-mono); }
+.banner { color: var(--blue-ink); font-size: 13px; font-family: var(--font-mono); }
 .banner:empty { display: none; }
 
 /* ---------- modal ---------- */
@@ -478,5 +472,4 @@ select { cursor: pointer; }
   --blue-bar: var(--blue-data);
   --blue-cache: var(--blue-soft-2);
   --red-bar: var(--red);
-  --green-bar: var(--green);
 }
