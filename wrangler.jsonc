@@ -1,0 +1,12 @@
+{
+  "name": "markovsrouter",
+  "compatibility_date": "2025-11-01",
+  "pages_build_output_dir": "dashboard/dist",
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "llm-router",
+      "database_id": "7aae40db-0f60-442b-bb5c-e3b469510c33"
+    }
+  ]
+}
