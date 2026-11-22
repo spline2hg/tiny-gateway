@@ -12,7 +12,7 @@
   --canvas: #f8f8f8;
   --surface: #f1f1f1;
   --track: #e2e2e2;
-  --hover: #f1f4f6;          /* cerulian-40: blue-tinted hover */
+  --hover: rgba(0, 0, 0, 0.045);   /* neutral hover, no blue tint */
   --ink: #111111;
   --ink-2: #5e5e5e;
   --ink-3: #919191;
@@ -51,7 +51,7 @@
   --canvas: #161616;
   --surface: #202020;
   --track: #3c3c3c;
-  --hover: #172228;          /* cerulian-860 */
+  --hover: rgba(255, 255, 255, 0.07);
   --ink: #f2f2f2;
   --ink-2: #ababab;
   --ink-3: #818181;
@@ -223,27 +223,23 @@ body {
   gap: 8px;
 }
 
-/* KPI: flat label/value rows with hairlines, no boxes (Radius meter style) */
+/* KPI: one quiet panel per stat, even padding */
 .stat-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-  border-top: 1px solid var(--rule-strong);
-  border-bottom: 1px solid var(--rule);
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 10px;
   margin-bottom: 20px;
 }
 .card.stat {
-  background: transparent;
-  border: 0;
-  border-right: 1px solid var(--rule);
-  border-radius: 0;
+  background: var(--surface);
+  border: 1px solid var(--rule);
+  border-radius: var(--r-m);
   margin-bottom: 0;
-  padding: 16px 20px 18px 0;
+  padding: 16px 20px 18px;
 }
-.card.stat:first-child { padding-left: 0; }
-.card.stat:last-child { border-right: 0; }
 .stat-title { color: var(--ink-3); font-family: var(--font-mono); font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; }
-.stat-value { font-size: 36px; font-weight: 400; line-height: 1.15; color: var(--ink); margin-top: 4px; font-variant-numeric: lining-nums tabular-nums; }
-.stat-sub { color: var(--ink-3); font-size: 12px; margin-top: 2px; font-family: var(--font-mono); }
+.stat-value { font-size: 34px; font-weight: 400; line-height: 1.15; color: var(--ink); margin-top: 6px; font-variant-numeric: lining-nums tabular-nums; }
+.stat-sub { color: var(--ink-3); font-size: 12px; margin-top: 4px; font-family: var(--font-mono); }
 
 .two-col { display: grid; grid-template-columns: 1.4fr 1fr; gap: 16px; align-items: start; }
 @media (max-width: 980px) { .two-col { grid-template-columns: 1fr; } }
