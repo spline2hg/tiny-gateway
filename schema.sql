@@ -39,6 +39,8 @@ CREATE TABLE IF NOT EXISTS requests (
   ttfb_ms INTEGER,
   prompt_tokens INTEGER,
   completion_tokens INTEGER,
+  cached_tokens INTEGER,
+  reasoning_tokens INTEGER,
   streaming INTEGER NOT NULL DEFAULT 0,
   retries INTEGER NOT NULL DEFAULT 0,
   error TEXT
