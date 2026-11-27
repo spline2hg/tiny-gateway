@@ -543,7 +543,7 @@ export function Providers() {
           rows={providers.map((p) => (
             <tr key={p.id} className="data-row" onClick={() => setDetail(p)}>
               <td>
-                <span className="mono" style={{ fontWeight: 530 }}>{p.slug}</span>
+                <span className="mono" style={{ fontWeight: 500 }}>{p.slug}</span>
                 <span className="faint small" style={{ marginLeft: 8 }}>{p.name !== p.slug ? p.name : ""}</span>
               </td>
               <td className="mono faint">{p.base_url}</td>

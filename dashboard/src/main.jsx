@@ -61,6 +61,7 @@ function Shell({ onLogout }) {
 
   return (
     <div className="shell">
+      <a className="skip-link" href="#main">Skip to content</a>
       <aside className="sidebar">
         <div className="brand">
           <span className="brand-dot" />
@@ -68,7 +69,7 @@ function Shell({ onLogout }) {
         </div>
         <nav>
           {NAV.map((n) => (
-            <button key={n.id} className={"nav-item" + (view === n.id ? " active" : "")} onClick={() => setView(n.id)}>
+            <button key={n.id} className={"nav-item" + (view === n.id ? " active" : "")} aria-current={view === n.id ? "page" : undefined} onClick={() => setView(n.id)}>
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
                 <path d={n.icon} />
               </svg>
@@ -91,12 +92,12 @@ function Shell({ onLogout }) {
           </div>
         </div>
       </aside>
-      <main className="content">
+      <main className="content" id="main">
         {view === "overview" && <Overview />}
         {view === "requests" && <Requests />}
         {view === "providers" && <Providers />}
         {view === "tokens" && <Tokens />}
-        {view === "settings" && <Settings onLogout={onLogout} />}}
+        {view === "settings" && <Settings onLogout={onLogout} />}
       </main>
     </div>
   );
