@@ -109,6 +109,15 @@ function StatusBadge({ status }) {
   return <span className={"badge " + (ok ? "ok" : "err")}>{status || "ERR"}</span>;
 }
 
+function KV({ k, v, err }) {
+  return (
+    <div className="kv">
+      <span className="k">{k}</span>
+      <span className={"v" + (err ? " err-text" : "")}>{v}</span>
+    </div>
+  );
+}
+
 // ---------- Overview (activity) ----------
 
 export function Overview() {
@@ -186,7 +195,7 @@ export function Overview() {
           <StackedBars rows={modelRows} />
         </div>
         <div className="card">
-          <div className="card-title">Top tokens</div>
+          <div className="card-title">Top API keys</div>
           {(data.top_tokens || []).length === 0 && <div className="chart-empty">No usage yet</div>}
           {(data.top_tokens || []).map((tk, i) => (
             <div className="rank-row" key={tk.name + i}>
@@ -216,6 +225,7 @@ export function Overview() {
 export function Requests() {
   const [rows, setRows] = useState([]);
   const [filter, setFilter] = useState("all");
+  const [open, setOpen] = useState(null);
 
   const load = useCallback(async () => {
     const d = await api(`/api/admin/requests?limit=100&filter=${filter}`).catch(() => ({ requests: [] }));
@@ -234,17 +244,45 @@ export function Requests() {
         <Table head={["Time", "Model", "Status", "Latency", "TTFB", "Tokens", "Cached", "Retries", "Error"]}
           empty="No requests"
           rows={rows.map((r) => (
-            <tr key={r.id}>
-              <td className="faint small">{fmtDate(r.ts)}</td>
-              <td className="mono">{r.provider}/{r.model}</td>
-              <td><StatusBadge status={r.status} /></td>
-              <td>{fmtMs(r.latency_ms)}</td>
-              <td>{fmtMs(r.ttfb_ms)}</td>
-              <td>{(r.prompt_tokens || r.completion_tokens) ? `${r.prompt_tokens || 0}+${r.completion_tokens || 0}` : "—"}</td>
-              <td>{r.cached_tokens ? <span className="badge success">{fmtNum(r.cached_tokens)}</span> : "—"}</td>
-              <td>{r.retries ? <span className="badge warn">×{r.retries}</span> : "—"}</td>
-              <td className="faint small err-text">{r.error || ""}</td>
-            </tr>
+            <React.Fragment key={r.id}>
+              <tr className={"data-row" + (open === r.id ? " row-open" : "")} onClick={() => setOpen(open === r.id ? null : r.id)}>
+                <td className="faint small">
+                  <span className="chev"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M9 18l6-6-6-6" /></svg></span>
+                  {fmtDate(r.ts)}
+                </td>
+                <td className="mono">{r.provider}/{r.model}</td>
+                <td><StatusBadge status={r.status} /></td>
+                <td>{fmtMs(r.latency_ms)}</td>
+                <td>{fmtMs(r.ttfb_ms)}</td>
+                <td>{(r.prompt_tokens || r.completion_tokens) ? `${r.prompt_tokens || 0}+${r.completion_tokens || 0}` : "—"}</td>
+                <td>{r.cached_tokens ? <span className="badge success">{fmtNum(r.cached_tokens)}</span> : "—"}</td>
+                <td>{r.retries ? <span className="badge warn">×{r.retries}</span> : "—"}</td>
+                <td className="faint small err-text">{r.error || ""}</td>
+              </tr>
+              {open === r.id && (
+                <tr className="expand-row">
+                  <td colSpan={9}>
+                    <div className="keys-panel">
+                      <div className="kv-grid">
+                        <KV k="Request ID" v={r.id} />
+                        <KV k="Client token" v={r.token_name || "unnamed"} />
+                        <KV k="Key" v={r.key_masked || "—"} />
+                        <KV k="Status" v={r.status || "ERR"} />
+                        <KV k="Latency" v={fmtMs(r.latency_ms)} />
+                        <KV k="TTFB" v={fmtMs(r.ttfb_ms)} />
+                        <KV k="Prompt tokens" v={r.prompt_tokens ?? "—"} />
+                        <KV k="Completion tokens" v={r.completion_tokens ?? "—"} />
+                        <KV k="Cached tokens" v={r.cached_tokens ?? "—"} />
+                        <KV k="Reasoning tokens" v={r.reasoning_tokens ?? "—"} />
+                        <KV k="Retries" v={r.retries ?? 0} />
+                        <KV k="Stream" v={r.streaming ? "true" : "false"} />
+                        <KV k="Error" v={r.error || "—"} err />
+                      </div>
+                    </div>
+                  </td>
+                </tr>
+              )}
+            </React.Fragment>
           ))} />
       </div>
     </div>
@@ -255,35 +293,56 @@ export function Requests() {
 
 export function Providers() {
   const [providers, setProviders] = useState([]);
-  const [keys, setKeys] = useState([]);
   const [catalog, setCatalog] = useState([]);
-  const [defaultProvider, setDefaultProvider] = useState(null);
-  const [expanded, setExpanded] = useState(null);
+  const [detail, setDetail] = useState(null);
+  const [keys, setKeys] = useState([]);
+  const [models, setModels] = useState([]);
   const [showAdd, setShowAdd] = useState(false);
   const [newKey, setNewKey] = useState({ label: "", key: "" });
+  const [newModel, setNewModel] = useState("");
   const [msg, setMsg] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [strategy, setStrategy] = useState("ordered");
+  const [rrBatch, setRrBatch] = useState("1");
 
   // add-provider modal state
   const blank = { pick: "", slug: "", name: "", base_url: "", auth_scheme: "bearer" };
   const [form, setForm] = useState(blank);
 
   const load = useCallback(async () => {
-    const [p, k, c] = await Promise.all([
+    const [p, c] = await Promise.all([
       api("/api/admin/providers").catch(() => ({ providers: [] })),
-      api("/api/admin/keys").catch(() => ({ keys: [] })),
       api("/api/admin/catalog").catch(() => ({ providers: [] })),
     ]);
     setProviders(p.providers || []);
-    setDefaultProvider(p.default_provider);
-    setKeys(k.keys || []);
     setCatalog(c.providers || []);
   }, []);
 
+  const loadDetail = useCallback(async (pid) => {
+    const [k, m] = await Promise.all([
+      api(`/api/admin/keys?provider_id=${pid}`).catch(() => ({ keys: [] })),
+      api(`/api/admin/providers/${pid}/models`).catch(() => ({ models: [] })),
+    ]);
+    setKeys(k.keys || []);
+    setModels(m.models || []);
+  }, []);
+
   useEffect(() => { load(); }, [load]);
+  useEffect(() => { if (detail) loadDetail(detail.id); }, [detail, loadDetail]);
+  useEffect(() => {
+    if (detail) {
+      setStrategy(detail.key_strategy || "ordered");
+      setRrBatch(String(detail.rr_batch || 1));
+    }
+  }, [detail]);
 
   async function act(fn, okMsg) {
-    try { await fn(); setMsg(okMsg || ""); setTimeout(() => setMsg(""), 2500); await load(); }
-    catch (e) { setMsg(e.message); }
+    try {
+      await fn();
+      setMsg(okMsg || ""); setTimeout(() => setMsg(""), 2500);
+      await load();
+      if (detail) await loadDetail(detail.id);
+    } catch (e) { setMsg(e.message); }
   }
 
   const existingSlugs = new Set(providers.map((p) => p.slug));
@@ -298,6 +357,138 @@ export function Providers() {
     if (!body.slug || !body.base_url) { setMsg("Slug and base URL are required."); return; }
     await act(() => api("/api/admin/providers", { method: "POST", body }), `Added ${body.slug}`);
     setShowAdd(false); setForm(blank);
+  }
+
+  async function addModel() {
+    const name = newModel.trim();
+    if (!name || !detail) return;
+    try {
+      const d = await api(`/api/admin/providers/${detail.id}/models`, { method: "POST", body: { name } });
+      setModels(d.models || []);
+      setNewModel("");
+    } catch (e) { setMsg(e.message); }
+  }
+
+  async function refreshModels() {
+    if (!detail) return;
+    setBusy(true);
+    try {
+      const d = await api(`/api/admin/providers/${detail.id}/models/refresh`, { method: "POST" });
+      setModels(d.models || []);
+      setMsg(`Fetched ${d.added ?? 0} models`);
+      setTimeout(() => setMsg(""), 2500);
+    } catch (e) { setMsg(e.message); }
+    finally { setBusy(false); }
+  }
+
+  async function saveStrategy(override) {
+    if (!detail) return;
+    const body = {
+      key_strategy: override?.key_strategy ?? strategy,
+      rr_batch: Math.max(1, parseInt(override?.rr_batch ?? rrBatch, 10) || 1),
+    };
+    if (body.key_strategy === (detail.key_strategy || "ordered") && body.rr_batch === (detail.rr_batch || 1)) return;
+    try {
+      await api(`/api/admin/providers/${detail.id}`, { method: "PATCH", body });
+      setDetail({ ...detail, ...body });
+      setMsg("Strategy saved");
+      setTimeout(() => setMsg(""), 2500);
+    } catch (e) { setMsg(e.message); }
+  }
+
+  if (detail) {
+    return (
+      <div className="page">
+        <div className="page-head">
+          <button className="btn btn-ghost btn-sm" onClick={() => { setDetail(null); setMsg(""); }}>← Back</button>
+          <h2>{detail.slug}</h2>
+          <span className="banner">{msg}</span>
+        </div>
+
+        <div className="card">
+          <div className="card-title">Keys</div>
+          {keys.length > 1 && (
+            <div className="strategy-row">
+              <select value={strategy} onChange={(e) => { setStrategy(e.target.value); saveStrategy({ key_strategy: e.target.value }); }}>
+                <option value="ordered">Ordered failover</option>
+                <option value="round-robin">Round-robin</option>
+              </select>
+              {strategy === "round-robin" && (
+                <>
+                  <input type="number" min="1" max="10000" value={rrBatch} title="Requests per key before switching"
+                    onChange={(e) => setRrBatch(e.target.value)}
+                    onBlur={() => saveStrategy()}
+                    onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()} />
+                  <span className="faint small">per key</span>
+                </>
+              )}
+            </div>
+          )}
+          <Table head={["Label", "Key", "On", "Last used", "Last error", ""]}
+            empty="No keys. Requests to this provider will fail until you add one."
+            rows={keys.map((k) => (
+              <tr key={k.id}>
+                <td>{k.label || <span className="faint">unlabeled</span>}</td>
+                <td className="mono faint">{k.masked}</td>
+                <td>
+                  <label className="switch">
+                    <input type="checkbox" checked={!!k.enabled} onChange={(e) => act(() => api(`/api/admin/keys/${k.id}`, { method: "PATCH", body: { enabled: e.target.checked } }))} />
+                    <span />
+                  </label>
+                </td>
+                <td className="faint small">{fmtDate(k.last_used)}</td>
+                <td className="faint small err-text">{k.last_error || "—"}</td>
+                <td className="row-actions">
+                  <button className="btn btn-danger btn-sm" onClick={() => act(() => api(`/api/admin/keys/${k.id}`, { method: "DELETE" }), "Key deleted")}>Delete</button>
+                </td>
+              </tr>
+            ))} />
+          <div className="form-row">
+            <input placeholder="Label (e.g. main)" value={newKey.label} onChange={(e) => setNewKey({ ...newKey, label: e.target.value })} />
+            <input placeholder="API key" value={newKey.key} onChange={(e) => setNewKey({ ...newKey, key: e.target.value })} />
+            <button className="btn btn-primary" onClick={() => { act(() => api("/api/admin/keys", { method: "POST", body: { ...newKey, provider_id: detail.id } }), "Key added"); setNewKey({ label: "", key: "" }); }}>
+              Add key
+            </button>
+          </div>
+        </div>
+
+        <div className="card">
+          <div className="card-title">
+            Models
+            <button className="btn btn-neutral btn-sm" onClick={refreshModels} disabled={busy}>{busy ? "Fetching…" : "Refresh list"}</button>
+          </div>
+          <div className="form-row" style={{ marginTop: 0 }}>
+            <input placeholder="Model name (e.g. mistral-small-latest)" value={newModel} onChange={(e) => setNewModel(e.target.value)} />
+            <button className="btn btn-primary" onClick={addModel} disabled={!newModel.trim()}>Add model</button>
+          </div>
+          {models.length === 0 ? (
+            <div className="chart-empty">No models configured. All models are allowed.</div>
+          ) : (
+            <div className="table-wrap">
+              <table>
+                <thead><tr><th>Model</th><th>On</th><th></th></tr></thead>
+                <tbody>
+                  {models.map((m) => (
+                    <tr key={m.id}>
+                      <td className="mono">{m.name}</td>
+                      <td>
+                        <label className="switch">
+                          <input type="checkbox" checked={!!m.enabled} onChange={(e) => act(() => api(`/api/admin/models/${m.id}`, { method: "PATCH", body: { enabled: e.target.checked } }))} />
+                          <span />
+                        </label>
+                      </td>
+                      <td className="row-actions">
+                        <button className="btn btn-danger btn-sm" onClick={() => act(() => api(`/api/admin/models/${m.id}`, { method: "DELETE" }), "Model removed")}>Delete</button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      </div>
+    );
   }
 
   return (
@@ -350,70 +541,20 @@ export function Providers() {
         <Table head={["Provider", "Base URL", "Auth", "Keys", ""]}
           empty="No providers. Add one to start routing."
           rows={providers.map((p) => (
-            <React.Fragment key={p.id}>
-              <tr className={expanded === p.id ? "row-open" : ""}>
-                <td>
-                  <span className="mono" style={{ fontWeight: 530 }}>{p.slug}</span>
-                  {defaultProvider === p.slug && <span className="badge ok" style={{ marginLeft: 8 }}>default</span>}
-                  <span className="faint small" style={{ marginLeft: 8 }}>{p.name !== p.slug ? p.name : ""}</span>
-                </td>
-                <td className="mono faint">{p.base_url}</td>
-                <td className="small muted">{p.auth_scheme}</td>
-                <td>{p.active_keys}/{p.total_keys}</td>
-                <td className="row-actions">
-                  <button className="btn btn-ghost btn-sm" onClick={() => setExpanded(expanded === p.id ? null : p.id)}>
-                    {expanded === p.id ? "Hide" : "Keys"}
-                  </button>
-                  {defaultProvider !== p.slug && (
-                    <button className="btn btn-ghost btn-sm" onClick={() => act(() => api("/api/admin/settings", { method: "PATCH", body: { default_provider: p.slug } }), `Default: ${p.slug}`)}>
-                      Set default
-                    </button>
-                  )}
-                  <button className="btn btn-danger btn-sm" onClick={() => confirm(`Delete ${p.slug} and its keys?`) && act(() => api(`/api/admin/providers/${p.id}`, { method: "DELETE" }), "Deleted")}>
-                    Delete
-                  </button>
-                </td>
-              </tr>
-              {expanded === p.id && (
-                <tr className="expand-row">
-                  <td colSpan={5}>
-                    <div className="keys-panel">
-                      <table>
-                        <thead><tr><th>Label</th><th>Key</th><th>On</th><th>Last used</th><th>Last error</th><th></th></tr></thead>
-                        <tbody>
-                          {keys.filter((k) => k.provider_id === p.id).map((k) => (
-                            <tr key={k.id}>
-                              <td>{k.label || <span className="faint">unlabeled</span>}</td>
-                              <td className="mono faint">{k.masked}</td>
-                              <td>
-                                <label className="switch">
-                                  <input type="checkbox" checked={!!k.enabled} onChange={(e) => act(() => api(`/api/admin/keys/${k.id}`, { method: "PATCH", body: { enabled: e.target.checked } }))} />
-                                  <span />
-                                </label>
-                              </td>
-                              <td className="faint small">{fmtDate(k.last_used)}</td>
-                              <td className="faint small err-text">{k.last_error || "—"}</td>
-                              <td>
-                                <button className="btn btn-danger btn-sm" onClick={() => act(() => api(`/api/admin/keys/${k.id}`, { method: "DELETE" }), "Key deleted")}>Delete</button>
-                              </td>
-                            </tr>
-                          ))}
-                          {keys.filter((k) => k.provider_id === p.id).length === 0 && <tr><td colSpan={6} className="faint">No keys. Requests to this provider will fail until you add one.</td></tr>}
-                        </tbody>
-                      </table>
-                      <div className="form-row">
-                        <input placeholder="Label (e.g. main)" value={newKey.label} onChange={(e) => setNewKey({ ...newKey, label: e.target.value })} />
-                        <input placeholder="API key" value={newKey.key} onChange={(e) => setNewKey({ ...newKey, key: e.target.value })} />
-                        <button className="btn btn-primary" onClick={() => { act(() => api("/api/admin/keys", { method: "POST", body: { ...newKey, provider_id: p.id } }), "Key added"); setNewKey({ label: "", key: "" }); }}>
-                          Add key
-                        </button>
-                      </div>
-                      <p className="faint small" style={{ marginTop: 8, marginBottom: 0 }}>Fallback order = key ID. On 401/403/429/5xx the router retries the next enabled key.</p>
-                    </div>
-                  </td>
-                </tr>
-              )}
-            </React.Fragment>
+            <tr key={p.id} className="data-row" onClick={() => setDetail(p)}>
+              <td>
+                <span className="mono" style={{ fontWeight: 530 }}>{p.slug}</span>
+                <span className="faint small" style={{ marginLeft: 8 }}>{p.name !== p.slug ? p.name : ""}</span>
+              </td>
+              <td className="mono faint">{p.base_url}</td>
+              <td className="small muted">{p.auth_scheme}</td>
+              <td>{p.active_keys}/{p.total_keys}</td>
+              <td className="row-actions" onClick={(e) => e.stopPropagation()}>
+                <button className="btn btn-danger btn-sm" onClick={() => confirm(`Delete ${p.slug}, its keys and models?`) && act(() => api(`/api/admin/providers/${p.id}`, { method: "DELETE" }), "Deleted")}>
+                  Delete
+                </button>
+              </td>
+            </tr>
           ))} />
       </div>
     </div>
@@ -424,6 +565,7 @@ export function Providers() {
 
 export function Tokens() {
   const [tokens, setTokens] = useState([]);
+  const [showCreate, setShowCreate] = useState(false);
   const [name, setName] = useState("");
   const [created, setCreated] = useState("");
   const [msg, setMsg] = useState("");
@@ -443,32 +585,28 @@ export function Tokens() {
     try {
       const d = await api("/api/admin/tokens", { method: "POST", body: { name } });
       setCreated(d.token); setName("");
+      setShowCreate(false);
       await load();
     } catch (e) { setMsg(e.message); }
   }
 
   return (
     <div className="page">
-      <div className="page-head"><h2>API Tokens</h2><span className="banner">{msg}</span></div>
-      <div className="card">
-        <div className="card-title">Issue token</div>
-        <div className="form-row" style={{ marginTop: 0 }}>
-          <input placeholder="Token name (e.g. laptop, coder)" value={name} onChange={(e) => setName(e.target.value)} />
-          <button className="btn btn-primary" onClick={create} disabled={!name}>Create</button>
-        </div>
-        {created && (
-          <div className="token-new">
-            <span className="muted small">Copy now, shown once:</span>
-            <code>{created}</code>
-            <button className="btn btn-neutral btn-sm" onClick={() => navigator.clipboard.writeText(created)}>Copy</button>
-          </div>
-        )}
-        <p className="faint small">Clients send <span className="mono">Authorization: Bearer &lt;token&gt;</span> to <span className="mono">/v1/chat/completions</span>.</p>
+      <div className="page-head">
+        <h2>API keys</h2>
+        <span className="banner">{msg}</span>
+        <button className="btn btn-primary" onClick={() => setShowCreate(true)}>Create API key</button>
       </div>
+      {created && (
+        <div className="token-new" style={{ marginBottom: 16 }}>
+          <span className="muted small">Copy now, shown once:</span>
+          <code>{created}</code>
+          <button className="btn btn-neutral btn-sm" onClick={() => navigator.clipboard.writeText(created)}>Copy</button>
+        </div>
+      )}
       <div className="card">
-        <div className="card-title">Tokens</div>
         <Table head={["Name", "Token", "Created", "Last used", "On", ""]}
-          empty="No tokens yet"
+          empty="No API keys yet"
           rows={tokens.map((t) => (
             <tr key={t.id}>
               <td>{t.name || <span className="faint">unnamed</span>}</td>
@@ -487,41 +625,31 @@ export function Tokens() {
             </tr>
           ))} />
       </div>
+
+      {showCreate && (
+        <Modal title="Create API key" onClose={() => setShowCreate(false)}>
+          <div className="field">
+            <label>Name</label>
+            <input autoFocus placeholder="Token name (e.g. laptop, coder)" value={name} onChange={(e) => setName(e.target.value)} />
+          </div>
+          <div className="modal-foot">
+            <button className="btn btn-ghost" onClick={() => setShowCreate(false)}>Cancel</button>
+            <button className="btn btn-primary" onClick={create} disabled={!name}>Create</button>
+          </div>
+        </Modal>
+      )}
     </div>
   );
 }
 
 // ---------- Settings ----------
 
-export function Settings() {
-  const [providers, setProviders] = useState([]);
-  const [def, setDef] = useState(null);
-  const [msg, setMsg] = useState("");
-
-  useEffect(() => {
-    api("/api/admin/providers").then((d) => { setProviders(d.providers || []); setDef(d.default_provider); }).catch(() => {});
-  }, []);
-
-  async function save() {
-    try {
-      await api("/api/admin/settings", { method: "PATCH", body: { default_provider: def } });
-      setMsg("Saved"); setTimeout(() => setMsg(""), 2000);
-    } catch (e) { setMsg(e.message); }
-  }
-
+export function Settings({ onLogout }) {
   return (
     <div className="page">
-      <div className="page-head"><h2>Settings</h2><span className="banner">{msg}</span></div>
-      <div className="card">
-        <div className="card-title">Default provider</div>
-        <p className="faint small">Used when the model name has no <span className="mono">provider/</span> prefix.</p>
-        <div className="form-row" style={{ marginTop: 0 }}>
-          <select value={def || ""} onChange={(e) => setDef(e.target.value)}>
-            <option value="">— none —</option>
-            {providers.map((p) => <option key={p.id} value={p.slug}>{p.slug}</option>)}
-          </select>
-          <button className="btn btn-primary" onClick={save}>Save</button>
-        </div>
+      <div className="page-head">
+        <h2>Settings</h2>
+        <button className="btn btn-ghost" onClick={onLogout}>Sign out</button>
       </div>
       <div className="card">
         <div className="card-title">API usage</div>
@@ -534,7 +662,7 @@ curl ${location.origin}/v1/chat/completions \\
     "messages": [{"role": "user", "content": "Say OK"}]
   }'
 
-# bare model name uses the default provider
+# model must be 'provider/model'; there is no default provider
 # "stream": true returns Server-Sent Events`}</pre>
       </div>
     </div>

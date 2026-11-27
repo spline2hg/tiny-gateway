@@ -1,7 +1,7 @@
 /* Design system: Radius (radius.earendil.com / elanor components), adapted faithfully.
-   Light: canvas #f8f8f8, surface #f1f1f1, blue #4c9bc1 (black text on fill).
-   Dark: canvas #161616, surface #2e2e2e, blue #2a6581 (white text on fill).
-   Data-viz: #557ca7 blue, #d5525a red, #80b9b2 teal. Buttons radius 3px. */
+   Light: canvas #f1f1f1, surface #ffffff, blue #4c9bc1 (black text on fill).
+   Dark: canvas #161616, surface #222222, blue #2a6581 (white text on fill).
+   Data-viz (light): #557ca7/#d5525a/#80b9b2, lifted for dark. Buttons radius 3px. */
 
 @import url("https://radius.earendil.com/fonts/elanor/mallos-serif.css");
 @import url("https://radius.earendil.com/fonts/elanor/commit-mono.css");
@@ -9,8 +9,8 @@
 :root {
   color-scheme: light;
 
-  --canvas: #f8f8f8;
-  --surface: #f1f1f1;
+  --canvas: #f1f1f1;
+  --surface: #ffffff;
   --track: #e2e2e2;
   --hover: rgba(0, 0, 0, 0.045);   /* neutral hover, no blue tint */
   --ink: #111111;
@@ -30,9 +30,9 @@
   --red-ink: #a42c2d;
   --red-soft: #f6f3f2;
 
-  --viz-a: #3b82f6;          /* requests / prompt */
-  --viz-b: #ef4444;          /* errors */
-  --viz-c: #93c5fd;          /* cached (subset of prompt) */
+  --viz-a: #557ca7;          /* requests / prompt */
+  --viz-b: #d5525a;          /* errors */
+  --viz-c: #80b9b2;          /* cached (subset of prompt) */
 
   --font-sans: "Mallos Serif", Georgia, "Times New Roman", serif;
   --font-mono: "Commit Mono", "SFMono-Regular", ui-monospace, Menlo, Monaco, Consolas, monospace;
@@ -49,7 +49,7 @@
   color-scheme: dark;
 
   --canvas: #161616;
-  --surface: #202020;
+  --surface: #222222;
   --track: #3c3c3c;
   --hover: rgba(255, 255, 255, 0.07);
   --ink: #f2f2f2;
@@ -69,9 +69,9 @@
   --red-ink: #ea5a56;
   --red-soft: #2e1a19;
 
-  --viz-a: #60a5fa;
-  --viz-b: #f87171;
-  --viz-c: #2563eb;
+  --viz-a: #6f96bd;
+  --viz-b: #e08287;
+  --viz-c: #80b9b2;
 
   --shadow-float: 0 8px 24px rgba(0, 0, 0, 0.55);
   --scrim: rgba(0, 0, 0, 0.6);
@@ -195,7 +195,8 @@ body {
 .nav-item:hover { background: var(--hover); color: var(--ink); }
 .nav-item.active { background: var(--track); color: var(--ink); }
 .nav-item.active svg { opacity: 1; }
-.sidebar-foot { display: flex; flex-direction: column; gap: 10px; padding-top: 14px; border-top: 1px solid var(--rule); }
+.sidebar-foot { display: flex; flex-direction: column; align-items: center; gap: 10px; padding-top: 14px; border-top: 1px solid var(--rule); }
+.sidebar-foot .theme-seg { width: 92px; }
 
 .content { flex: 1; min-width: 0; }
 .page { padding: 32px 36px 96px; max-width: 1160px; margin: 0 auto; }
@@ -287,12 +288,17 @@ td.mono { font-size: 12.5px; }
 tbody tr:last-child td { border-bottom: 0; }
 tbody tr { transition: background 120ms ease; }
 tbody tr:hover { background: var(--hover); }
-tr.row-open td { background: var(--hover); }
-tr.expand-row:hover td { background: transparent; }
+tr.expand-row:hover, tr.expand-row:hover td { background: transparent; }
 tr.expand-row > td { padding: 0; }
 .row-actions { display: flex; gap: 6px; justify-content: flex-end; }
 
-.keys-panel { padding: 14px 16px 18px; background: var(--track); border-radius: 0 0 var(--r-m) var(--r-m); }
+.keys-panel {
+  margin: 4px 10px 12px;
+  padding: 16px 18px;
+  background: var(--surface);
+  border: 1px solid var(--rule);
+  border-radius: var(--r-m);
+}
 .keys-panel table { background: var(--canvas); border-radius: var(--r-s); border: 1px solid var(--rule); }
 .keys-panel td, .keys-panel th { padding: 7px 10px; }
 
@@ -394,6 +400,11 @@ select { cursor: pointer; }
 .field label { font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink-3); font-family: var(--font-mono); }
 .form-row { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
 .form-row input, .form-row select { flex: 1; min-width: 140px; width: auto; }
+
+/* compact key-strategy row in provider detail */
+.strategy-row { display: flex; align-items: center; gap: 8px; margin-bottom: 14px; }
+.strategy-row select { width: auto; flex: 0 0 auto; }
+.strategy-row input[type="number"] { width: 80px; flex: 0 0 auto; text-align: center; }
 .form-error { color: var(--red-ink); font-size: 13.5px; }
 
 .seg {
@@ -423,6 +434,7 @@ select { cursor: pointer; }
   flex: 1;
   border: 0; background: transparent; color: var(--ink-2);
   height: 24px; border-radius: 2px;
+  display: inline-flex; align-items: center; justify-content: center;
   font-family: var(--font-mono); font-size: 12px;
   cursor: pointer;
   transition: background 120ms ease, color 120ms ease;
@@ -483,3 +495,13 @@ select { cursor: pointer; }
   --blue-cache: var(--viz-c);
   --red-bar: var(--viz-b);
 }
+
+/* ---------- request detail expansion ---------- */
+tr.data-row { cursor: pointer; }
+.chev { display: inline-flex; vertical-align: -1px; margin-right: 7px; color: var(--ink-3); transition: transform 120ms ease; }
+tr.row-open .chev { transform: rotate(90deg); color: var(--ink-2); }
+.kv-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px 28px; padding: 2px 4px; }
+.kv { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.kv .k { font-family: var(--font-mono); font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink-3); }
+.kv .v { font-family: var(--font-mono); font-size: 12.5px; color: var(--ink); overflow-wrap: anywhere; }
+.kv .v.err-text { color: var(--red-ink); }

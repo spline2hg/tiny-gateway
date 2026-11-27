@@ -4,6 +4,40 @@ const RETRYABLE = new Set([401, 403, 408, 425, 429, 500, 502, 503, 504]);
 const COOKIE_NAME = "rt_admin";
 const RETENTION_MS = 90 * 24 * 3600 * 1000;
 
+// provider_models + providers.key_strategy are created lazily so deploys without a schema run keep working
+let tablesEnsured = null;
+function ensureTables(env) {
+  if (!tablesEnsured) {
+    tablesEnsured = (async () => {
+      await env.DB.prepare(
+        `CREATE TABLE IF NOT EXISTS provider_models (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          provider_id INTEGER NOT NULL,
+          name TEXT NOT NULL,
+          enabled INTEGER NOT NULL DEFAULT 1,
+          created_at INTEGER NOT NULL,
+          UNIQUE(provider_id, name)
+        )`
+      ).run().catch(() => {});
+      await env.DB.prepare("ALTER TABLE providers ADD COLUMN key_strategy TEXT NOT NULL DEFAULT 'ordered'").run().catch(() => {});
+      await env.DB.prepare("ALTER TABLE providers ADD COLUMN rr_batch INTEGER NOT NULL DEFAULT 1").run().catch(() => {});
+    })();
+  }
+  return tablesEnsured;
+}
+
+// round-robin state per isolate: provider_id -> requests seen
+const rrCounters = new Map();
+function rotateKeys(keys, provider) {
+  const strategy = provider.key_strategy || "ordered";
+  if (strategy !== "round-robin" || keys.length < 2) return keys;
+  const batch = Math.max(1, Number(provider.rr_batch) || 1);
+  const n = rrCounters.get(provider.id) || 0;
+  rrCounters.set(provider.id, n + 1);
+  const start = Math.floor(n / batch) % keys.length;
+  return start ? [...keys.slice(start), ...keys.slice(0, start)] : keys;
+}
+
 // ---------- helpers ----------
 
 function json(data, status = 200, headers = {}) {
@@ -63,11 +97,6 @@ function brief(text, n = 180) {
 function maskKey(key) {
   const k = String(key);
   return k.length <= 8 ? "••••" : k.slice(0, 4) + "••••" + k.slice(-4);
-}
-
-async function getSetting(env, key) {
-  const row = await env.DB.prepare("SELECT value FROM settings WHERE key=?").bind(key).first();
-  return row?.value ?? null;
 }
 
 function logRequest(env, ctx, row) {
@@ -138,31 +167,29 @@ async function handleChat(request, env, ctx) {
   const model = body?.model;
   if (!model || typeof model !== "string") return openaiError(400, "'model' is required.");
 
-  // resolve provider: "provider/model" prefix wins, else default provider
-  let provider = null;
-  let upstreamModel = model;
+  // resolve provider: model must be "provider/model"
   const slash = model.indexOf("/");
-  if (slash > 0) {
-    const prefix = model.slice(0, slash).toLowerCase();
-    const p = await env.DB.prepare("SELECT * FROM providers WHERE slug=?").bind(prefix).first();
-    if (p) {
-      provider = p;
-      upstreamModel = model.slice(slash + 1);
-    }
-  }
-  if (!provider) {
-    const def = await getSetting(env, "default_provider");
-    if (def) provider = await env.DB.prepare("SELECT * FROM providers WHERE slug=?").bind(def).first();
-  }
-  if (!provider) {
-    return openaiError(400, `No provider matched model '${model}'. Use 'provider/model' or set a default provider.`);
-  }
+  if (slash <= 0) return openaiError(400, `Model must be 'provider/model' (e.g. 'mistral/mistral-small-latest').`);
+  const prefix = model.slice(0, slash).toLowerCase();
+  const provider = await env.DB.prepare("SELECT * FROM providers WHERE slug=?").bind(prefix).first();
+  if (!provider) return openaiError(400, `No provider matched '${prefix}'. Add it in the dashboard first.`);
+  const upstreamModel = model.slice(slash + 1);
 
   const keys = (
     await env.DB.prepare("SELECT * FROM provider_keys WHERE provider_id=? AND enabled=1 ORDER BY id").bind(provider.id).all()
   ).results;
   if (!keys.length) return openaiError(503, `Provider '${provider.slug}' has no enabled keys.`);
 
+  // model allowlist: only enforced when models are configured for the provider
+  await ensureTables(env);
+  const hasModels = await env.DB.prepare("SELECT 1 FROM provider_models WHERE provider_id=? LIMIT 1").bind(provider.id).first();
+  if (hasModels) {
+    const allowed = await env.DB.prepare("SELECT 1 FROM provider_models WHERE provider_id=? AND name=? AND enabled=1")
+      .bind(provider.id, upstreamModel).first();
+    if (!allowed) return openaiError(404, `Model '${upstreamModel}' is not enabled on '${provider.slug}'. Enable it in the dashboard.`);
+  }
+
+  const tryOrder = rotateKeys(keys, provider);
   const isStream = body.stream === true;
   const payload = JSON.stringify({ ...body, model: upstreamModel });
   const endpoint = provider.base_url.replace(/\/+$/, "") + "/chat/completions";
@@ -170,14 +197,14 @@ async function handleChat(request, env, ctx) {
   let retries = 0;
   let lastErr = null;
 
-  for (const k of keys) {
+  for (const k of tryOrder) {
     const t0 = Date.now();
     let resp;
     try {
       resp = await fetch(endpoint, { method: "POST", headers: upstreamHeaders(provider, k.key), body: payload });
     } catch {
       lastErr = { status: 0, msg: "network error" };
-      if (retries < keys.length - 1) retries++;
+      if (retries < tryOrder.length - 1) retries++;
       continue;
     }
     const ttfb = Date.now() - t0;
@@ -189,7 +216,7 @@ async function handleChat(request, env, ctx) {
         env.DB.prepare("UPDATE provider_keys SET last_error=? WHERE id=?")
           .bind(`HTTP ${resp.status}: ${lastErr.msg}`.slice(0, 300), k.id).run().catch(() => {})
       );
-      if (retries < keys.length - 1) retries++;
+      if (retries < tryOrder.length - 1) retries++;
       continue;
     }
 
@@ -269,7 +296,7 @@ async function handleChat(request, env, ctx) {
     key_id: null, status: lastErr?.status || 502, latency_ms: null, ttfb_ms: null,
     streaming: isStream, retries, error: `all keys failed: HTTP ${lastErr?.status ?? 0} ${lastErr?.msg ?? ""}`.slice(0, 300),
   });
-  return openaiError(502, `All ${keys.length} key(s) for '${provider.slug}' failed. Last error: HTTP ${lastErr?.status ?? 0} ${lastErr?.msg ?? ""}.`, "upstream_error");
+  return openaiError(502, `All ${tryOrder.length} key(s) for '${provider.slug}' failed. Last error: HTTP ${lastErr?.status ?? 0} ${lastErr?.msg ?? ""}.`, "upstream_error");
 }
 
 async function handleModels(request, env) {
@@ -324,6 +351,7 @@ async function handleAdmin(request, env, ctx, url) {
 
   // ----- everything below requires admin cookie -----
   if (!(await isAdmin(request, env))) return json({ error: "unauthorized" }, 401);
+  await ensureTables(env);
   const db = env.DB;
   const method = request.method;
 
@@ -381,8 +409,11 @@ async function handleAdmin(request, env, ctx, url) {
     else if (filter === "ok") where = "WHERE r.status<400";
     const rows = (
       await db.prepare(
-        `SELECT r.*, ct.name token_name FROM requests r
-         LEFT JOIN client_tokens ct ON ct.id = r.token_id ${where}
+        `SELECT r.*, ct.name token_name,
+          CASE WHEN r.key_id IS NULL THEN NULL ELSE substr(pk.key,1,4) || '…' || substr(pk.key,-4) END key_masked
+         FROM requests r
+         LEFT JOIN client_tokens ct ON ct.id = r.token_id
+         LEFT JOIN provider_keys pk ON pk.id = r.key_id ${where}
          ORDER BY r.id DESC LIMIT ? OFFSET ?`
       ).bind(limit, offset).all()
     ).results;
@@ -397,8 +428,7 @@ async function handleAdmin(request, env, ctx, url) {
          FROM providers p LEFT JOIN provider_keys k ON k.provider_id=p.id GROUP BY p.id ORDER BY p.slug`
       ).all()
     ).results;
-    const def = await getSetting(env, "default_provider");
-    return json({ providers: rows, default_provider: def });
+    return json({ providers: rows });
   }
   if (path === "/api/admin/providers" && method === "POST") {
     const b = await request.json().catch(() => ({}));
@@ -426,16 +456,80 @@ async function handleAdmin(request, env, ctx, url) {
       const name = b.name !== undefined ? String(b.name).slice(0, 80) : cur.name;
       const baseUrl = b.base_url !== undefined ? String(b.base_url).trim().replace(/\/+$/, "") : cur.base_url;
       const scheme = b.auth_scheme !== undefined ? (b.auth_scheme === "x-api-key" ? "x-api-key" : "bearer") : cur.auth_scheme;
+      const strategy = b.key_strategy !== undefined ? (b.key_strategy === "round-robin" ? "round-robin" : "ordered") : (cur.key_strategy || "ordered");
+      const rrBatch = b.rr_batch !== undefined ? Math.min(Math.max(parseInt(b.rr_batch, 10) || 1, 1), 10000) : (cur.rr_batch || 1);
       if (!/^https:\/\/[a-z0-9.-]+[a-z0-9]/i.test(baseUrl)) return json({ error: "base_url must be a valid https URL." }, 400);
-      await db.prepare("UPDATE providers SET name=?, base_url=?, auth_scheme=? WHERE id=?").bind(name, baseUrl, scheme, id).run();
+      await db.prepare("UPDATE providers SET name=?, base_url=?, auth_scheme=?, key_strategy=?, rr_batch=? WHERE id=?")
+        .bind(name, baseUrl, scheme, strategy, rrBatch, id).run();
       return json({ ok: true });
     }
     if (method === "DELETE") {
-      const cur = await db.prepare("SELECT slug FROM providers WHERE id=?").bind(id).first();
       await db.prepare("DELETE FROM provider_keys WHERE provider_id=?").bind(id).run();
       await db.prepare("DELETE FROM providers WHERE id=?").bind(id).run();
-      const def = await getSetting(env, "default_provider");
-      if (def && cur && def === cur.slug) await db.prepare("DELETE FROM settings WHERE key='default_provider'").run();
+      await db.prepare("DELETE FROM provider_models WHERE provider_id=?").bind(id).run();
+      return json({ ok: true });
+    }
+  }
+
+  // ----- provider models (allowlist) -----
+  const modelsMatch = path.match(/^\/api\/admin\/providers\/(\d+)\/models$/);
+  if (modelsMatch) {
+    const pid = Number(modelsMatch[1]);
+    const p = await db.prepare("SELECT * FROM providers WHERE id=?").bind(pid).first();
+    if (!p) return json({ error: "not found" }, 404);
+    await ensureTables(env);
+    if (method === "GET") {
+      const models = (await db.prepare("SELECT id, name, enabled FROM provider_models WHERE provider_id=? ORDER BY name").bind(pid).all()).results;
+      return json({ models });
+    }
+    if (method === "POST") {
+      const b = await request.json().catch(() => ({}));
+      const name = String(b.name || "").trim().slice(0, 120);
+      if (!name) return json({ error: "Model name is required." }, 400);
+      await db.prepare("INSERT INTO provider_models (provider_id,name,enabled,created_at) VALUES (?,?,1,?) ON CONFLICT(provider_id,name) DO NOTHING")
+        .bind(pid, name, Date.now()).run();
+      const models = (await db.prepare("SELECT id, name, enabled FROM provider_models WHERE provider_id=? ORDER BY name").bind(pid).all()).results;
+      return json({ ok: true, models });
+    }
+  }
+  const refreshMatch = path.match(/^\/api\/admin\/providers\/(\d+)\/models\/refresh$/);
+  if (refreshMatch && method === "POST") {
+    const pid = Number(refreshMatch[1]);
+    const p = await db.prepare("SELECT * FROM providers WHERE id=?").bind(pid).first();
+    if (!p) return json({ error: "not found" }, 404);
+    const key = await db.prepare("SELECT key FROM provider_keys WHERE provider_id=? AND enabled=1 ORDER BY id LIMIT 1").bind(pid).first();
+    if (!key) return json({ error: "Provider has no enabled keys." }, 400);
+    let resp;
+    try {
+      resp = await fetch(p.base_url.replace(/\/+$/, "") + "/models", { headers: upstreamHeaders(p, key.key) });
+    } catch {
+      return json({ error: "Could not reach the provider /models endpoint." }, 502);
+    }
+    if (!resp.ok) return json({ error: `Upstream returned HTTP ${resp.status}.` }, 502);
+    const j = await resp.json().catch(() => null);
+    const names = [...new Set((j?.data || []).map((x) => String(x?.id || x?.name || "").trim()).filter(Boolean))].slice(0, 500);
+    if (!names.length) return json({ error: "No models found in the upstream response." }, 502);
+    await ensureTables(env);
+    await db.batch(
+      names.map((n) =>
+        db.prepare("INSERT INTO provider_models (provider_id,name,enabled,created_at) VALUES (?,?,1,?) ON CONFLICT(provider_id,name) DO NOTHING")
+          .bind(pid, n, Date.now())
+      )
+    );
+    const models = (await db.prepare("SELECT id, name, enabled FROM provider_models WHERE provider_id=? ORDER BY name").bind(pid).all()).results;
+    return json({ ok: true, added: names.length, models });
+  }
+  const modelMatch = path.match(/^\/api\/admin\/models\/(\d+)$/);
+  if (modelMatch) {
+    const id = Number(modelMatch[1]);
+    if (method === "PATCH") {
+      const b = await request.json().catch(() => ({}));
+      const enabled = b.enabled === false || b.enabled === 0 ? 0 : 1;
+      await db.prepare("UPDATE provider_models SET enabled=? WHERE id=?").bind(enabled, id).run();
+      return json({ ok: true });
+    }
+    if (method === "DELETE") {
+      await db.prepare("DELETE FROM provider_models WHERE id=?").bind(id).run();
       return json({ ok: true });
     }
   }
@@ -505,24 +599,6 @@ async function handleAdmin(request, env, ctx, url) {
       await db.prepare("DELETE FROM client_tokens WHERE id=?").bind(id).run();
       return json({ ok: true });
     }
-  }
-
-  // ----- settings -----
-  if (path === "/api/admin/settings" && method === "GET") {
-    return json({ default_provider: await getSetting(env, "default_provider") });
-  }
-  if (path === "/api/admin/settings" && method === "PATCH") {
-    const b = await request.json().catch(() => ({}));
-    if (b.default_provider !== undefined) {
-      const slug = b.default_provider === null ? null : String(b.default_provider);
-      if (slug) {
-        const p = await db.prepare("SELECT id FROM providers WHERE slug=?").bind(slug).first();
-        if (!p) return json({ error: "unknown provider" }, 400);
-      }
-      if (slug) await db.prepare("INSERT INTO settings (key,value) VALUES ('default_provider',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").bind(slug).run();
-      else await db.prepare("DELETE FROM settings WHERE key='default_provider'").run();
-    }
-    return json({ ok: true, default_provider: await getSetting(env, "default_provider") });
   }
 
   return json({ error: "not found" }, 404);
