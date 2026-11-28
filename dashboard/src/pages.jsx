@@ -4,9 +4,9 @@ import { Icon } from "./icons.jsx";
 
 // ---------- shared UI ----------
 
-function HeroHeader({ title, subtitle, actions, back }) {
+function HeroHeader({ title, subtitle, actions, back, center }) {
   return (
-    <header className="hero-header">
+    <header className={"hero-header" + (center ? " hero-center" : "")}>
       <div className="hero-title-wrap">
         {back}
         <h1 className="serif-title">{title}</h1>
@@ -19,9 +19,9 @@ function HeroHeader({ title, subtitle, actions, back }) {
 
 function StatPanel({ title, value, sub }) {
   return (
-    <div className="stat-panel">
-      <div className="stat-title">{title}</div>
-      <div className="stat-value">{value}</div>
+    <div className="stat">
+      <div className="v">{value}</div>
+      <div className="l">{title}</div>
       {sub && <div className="stat-sub">{sub}</div>}
     </div>
   );
@@ -200,7 +200,7 @@ function LineChart({ series, labels, rawBuckets, height = 210 }) {
                 style={s.glow ? { filter: `drop-shadow(0 0 6px ${s.glow})` } : undefined}
               />
               {last && s.points[n - 1] > 0 && hoverIdx === null && (
-                <circle cx={last[0]} cy={last[1]} r="3.5" fill={s.color} stroke="#1b1b1b" strokeWidth="1.5" />
+                <circle cx={last[0]} cy={last[1]} r="3.5" fill={s.color} stroke="var(--paper-raised)" strokeWidth="1.5" />
               )}
               {hoverIdx !== null && (
                 <circle
@@ -208,7 +208,7 @@ function LineChart({ series, labels, rawBuckets, height = 210 }) {
                   cy={pts[hoverIdx][1]}
                   r="4.5"
                   fill={s.color}
-                  stroke="#1b1b1b"
+                  stroke="var(--paper-raised)"
                   strokeWidth="2"
                 />
               )}
@@ -585,8 +585,8 @@ export function Overview({ notify }) {
               labels={labels}
               rawBuckets={rawBuckets}
               series={[
-                { name: "req", label: "Requests", color: "var(--c-blue)", glow: "rgba(56, 189, 248, 0.45)", points: data.series.map((s) => s.c) },
-                { name: "err", label: "Errors", color: "var(--c-red)", glow: "rgba(255, 77, 109, 0.4)", points: data.series.map((s) => s.e) },
+                { name: "req", label: "Requests", color: "var(--c-blue)", glow: "rgba(37, 99, 235, 0.35)", points: data.series.map((s) => s.c) },
+                { name: "err", label: "Errors", color: "var(--c-red)", glow: "rgba(224, 49, 49, 0.3)", points: data.series.map((s) => s.e) },
               ]}
             />
           ) : (
@@ -1495,6 +1495,38 @@ export function Tokens({ notify, onChanged }) {
 }
 
 // ---------- Settings ----------
+
+export function About() {
+  return (
+    <div className="panel-body">
+      <div className="page">
+        <div className="about">
+          <p className="about-lede">
+            A self-hostable AI gateway. One OpenAI-compatible endpoint in front of every LLM provider
+            you use.
+          </p>
+          <p>
+            <strong>Model control.</strong> Request any model name you like. Each one is addressed as
+            provider/model. (OpenRouter allows custom names only on enterprise accounts.)
+          </p>
+          <p>
+            <strong>Key rotation.</strong> Every provider takes several keys, rotating with failover or
+            round-robin. One dead key never stops your traffic. Cloudflare AI Gateway has no rotation.
+          </p>
+          <p>
+            <strong>Agents can run it.</strong> The web UI and the admin API do the same things:
+            providers, models, strategies, keys. An agent with the admin token can run the whole
+            gateway.
+          </p>
+          <p>
+            <strong>Observability.</strong> Every request is logged: status, latency, token counts,
+            retries, and per-key health.
+          </p>
+        </div>
+      </div>
+    </div>
+  );
+}
 
 export function Settings({ onLogout, notify }) {
   const [lang, setLang] = useState("curl");

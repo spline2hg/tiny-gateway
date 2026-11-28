@@ -14,25 +14,18 @@ export function BrandLogo({ size = 30 }) {
         xmlns="http://www.w3.org/2000/svg"
         aria-hidden="true"
       >
-        <defs>
-          <linearGradient id="mr-grad" x1="2" y1="2" x2="22" y2="22" gradientUnits="userSpaceOnUse">
-            <stop offset="0%" stopColor="#6EA8FF" />
-            <stop offset="55%" stopColor="#A688FA" />
-            <stop offset="100%" stopColor="#3DD68C" />
-          </linearGradient>
-        </defs>
         <path
           d="M5 17.5V6.5L12 12.5L19 6.5V17.5"
-          stroke="url(#mr-grad)"
+          stroke="currentColor"
           strokeWidth="2.3"
           strokeLinecap="round"
           strokeLinejoin="round"
         />
-        <circle cx="5" cy="6.5" r="2.2" fill="#FFFFFF" />
-        <circle cx="19" cy="6.5" r="2.2" fill="#FFFFFF" />
-        <circle cx="12" cy="12.5" r="2.1" fill="#6EA8FF" />
-        <circle cx="5" cy="17.5" r="2.2" fill="#A688FA" />
-        <circle cx="19" cy="17.5" r="2.2" fill="#3DD68C" />
+        <circle cx="5" cy="6.5" r="2.2" fill="currentColor" />
+        <circle cx="19" cy="6.5" r="2.2" fill="currentColor" />
+        <circle cx="12" cy="12.5" r="2.1" fill="var(--band)" />
+        <circle cx="5" cy="17.5" r="2.2" fill="var(--band)" />
+        <circle cx="19" cy="17.5" r="2.2" fill="var(--band)" />
       </svg>
     </span>
   );
