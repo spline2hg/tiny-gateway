@@ -316,9 +316,16 @@ async function handleModels(request, env) {
 // ---------- admin API (/api/*) ----------
 
 async function isAdmin(request, env) {
+  const token = env.ADMIN_TOKEN || "";
+  if (!token) return false;
+  // header auth (agents/CLI): 'Authorization: Bearer <ADMIN_TOKEN>' or 'X-Admin-Token'
+  const auth = request.headers.get("authorization") || "";
+  const bearer = auth.toLowerCase().startsWith("bearer ") ? auth.slice(7).trim() : "";
+  const alt = request.headers.get("x-admin-token") || "";
+  if (bearer || alt) return safeEq(bearer || alt, token);
+  // cookie auth (dashboard UI)
   const c = getCookie(request, COOKIE_NAME);
-  if (!c) return false;
-  return safeEq(c, env.ADMIN_TOKEN || "");
+  return c ? safeEq(c, token) : false;
 }
 
 function adminCookie(value) {
