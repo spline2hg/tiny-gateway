@@ -15,6 +15,7 @@ export async function api(path, opts = {}) {
 
 export function fmtNum(n) {
   n = Number(n) || 0;
+  if (n >= 1_000_000_000) return (n / 1_000_000_000).toFixed(2) + "B";
   if (n >= 1_000_000) return (n / 1_000_000).toFixed(1) + "M";
   if (n >= 1_000) return (n / 1_000).toFixed(1) + "k";
   return String(Math.round(n * 10) / 10);
@@ -27,5 +28,12 @@ export function fmtMs(n) {
 
 export function fmtDate(ts) {
   if (!ts) return "—";
-  return new Date(ts < 1e12 ? ts * 1 : ts).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  const d = new Date(ts < 1e12 ? ts * 1 : ts);
+  return d.toLocaleString([], {
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  });
 }

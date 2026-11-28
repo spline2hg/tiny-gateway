@@ -1,41 +1,58 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useCallback } from "react";
 import { createRoot } from "react-dom/client";
 import { api, setUnauthorizedHandler } from "./api.js";
 import { Overview, Requests, Providers, Tokens, Settings } from "./pages.jsx";
+import { BrandLogo, Icon } from "./icons.jsx";
 import "./styles.css";
 
 function Login({ onLogin }) {
   const [secret, setSecret] = useState("");
+  const [show, setShow] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
   async function submit(e) {
     e.preventDefault();
-    setBusy(true); setError("");
+    setBusy(true);
+    setError("");
     try {
       await api("/api/auth/login", { method: "POST", body: { token: secret } });
       onLogin();
     } catch (err) {
       setError(err.message);
-    } finally { setBusy(false); }
+    } finally {
+      setBusy(false);
+    }
   }
 
   return (
     <div className="login-wrap">
       <form className="login-card" onSubmit={submit}>
-        <div className="login-logo">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-            <rect x="4" y="10" width="16" height="10" rx="2" /><path d="M8 10V7a4 4 0 1 1 8 0v3" />
-          </svg>
+        <div className="login-brand-row">
+          <BrandLogo size={36} />
+          <h1>markovsrouter</h1>
         </div>
-        <h1>markovsrouter</h1>
-        <p className="login-sub">Enter the admin secret to continue</p>
-        <input
-          type="password" autoFocus placeholder="Admin secret" value={secret}
-          onChange={(e) => setSecret(e.target.value)} />
+        <p className="login-sub">Enter your admin secret to access the gateway control plane.</p>
+        <div className="input-icon-wrap">
+          <input
+            type={show ? "text" : "password"}
+            autoFocus
+            placeholder="Admin secret"
+            value={secret}
+            onChange={(e) => setSecret(e.target.value)}
+          />
+          <button
+            type="button"
+            className="input-eye"
+            aria-label={show ? "Hide secret" : "Show secret"}
+            onClick={() => setShow((s) => !s)}
+          >
+            <Icon name={show ? "eye-off" : "eye"} size={16} />
+          </button>
+        </div>
         {error && <div className="form-error">{error}</div>}
         <button className="btn btn-primary btn-block" disabled={busy || !secret}>
-          {busy ? "Checking…" : "Unlock"}
+          {busy ? "Checking…" : "Unlock dashboard"}
         </button>
       </form>
     </div>
@@ -52,53 +69,87 @@ const NAV = [
 
 function Shell({ onLogout }) {
   const [view, setView] = useState("overview");
-  const [dark, setDark] = useState(localStorage.getItem("rt_theme") === "dark");
+  const [collapsed, setCollapsed] = useState(false);
+  const [toastMsg, setToastMsg] = useState("");
+
+  const notify = useCallback((msg) => {
+    setToastMsg(msg);
+  }, []);
 
   useEffect(() => {
-    document.documentElement.dataset.theme = dark ? "dark" : "light";
-    localStorage.setItem("rt_theme", dark ? "dark" : "light");
-  }, [dark]);
+    if (!toastMsg) return;
+    const t = setTimeout(() => setToastMsg(""), 2400);
+    return () => clearTimeout(t);
+  }, [toastMsg]);
 
   return (
-    <div className="shell">
+    <div className={"app" + (collapsed ? " collapsed" : "")}>
       <a className="skip-link" href="#main">Skip to content</a>
+
       <aside className="sidebar">
-        <div className="brand">
-          <span className="brand-dot" />
-          <span>markovsrouter</span>
+        <div className="sb-top">
+          <button type="button" className="brand" onClick={() => setView("overview")}>
+            <BrandLogo size={28} />
+            <span className="brand-name">markovsrouter</span>
+          </button>
+          <button
+            type="button"
+            className="icon-btn"
+            title="Collapse sidebar"
+            aria-label="Collapse sidebar"
+            onClick={() => setCollapsed(true)}
+          >
+            <Icon name="sidebar" size={16} />
+          </button>
         </div>
-        <nav>
+
+        <nav aria-label="Main">
+          <div className="nav-group-label">Gateway</div>
           {NAV.map((n) => (
-            <button key={n.id} className={"nav-item" + (view === n.id ? " active" : "")} aria-current={view === n.id ? "page" : undefined} onClick={() => setView(n.id)}>
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+            <button
+              key={n.id}
+              type="button"
+              className={"nav-item" + (view === n.id ? " active" : "")}
+              aria-current={view === n.id ? "page" : undefined}
+              onClick={() => setView(n.id)}
+            >
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
                 <path d={n.icon} />
               </svg>
-              {n.label}
+              <span>{n.label}</span>
             </button>
           ))}
         </nav>
+
         <div className="sidebar-foot">
-          <div className="theme-seg">
-            <button className={!dark ? "active" : ""} title="Light" onClick={() => setDark(false)}>
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
-                <circle cx="12" cy="12" r="4" /><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41" />
-              </svg>
-            </button>
-            <button className={dark ? "active" : ""} title="Dark" onClick={() => setDark(true)}>
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
-              </svg>
-            </button>
-          </div>
+          <button type="button" className="sb-signout" onClick={onLogout}>
+            <span>Sign out</span>
+            <Icon name="logout" size={14} />
+          </button>
         </div>
       </aside>
-      <main className="content" id="main">
-        {view === "overview" && <Overview />}
-        {view === "requests" && <Requests />}
-        {view === "providers" && <Providers />}
-        {view === "tokens" && <Tokens />}
-        {view === "settings" && <Settings onLogout={onLogout} />}
+
+      {collapsed && (
+        <button
+          type="button"
+          className="fab-expand"
+          title="Expand sidebar"
+          aria-label="Expand sidebar"
+          onClick={() => setCollapsed(false)}
+        >
+          <Icon name="sidebar" size={17} />
+        </button>
+      )}
+
+      <main className="main-panel" id="main">
+        {view === "overview" && <Overview notify={notify} />}
+        {view === "requests" && <Requests notify={notify} />}
+        {view === "providers" && <Providers notify={notify} />}
+        {view === "tokens" && <Tokens notify={notify} />}
+        {view === "settings" && <Settings onLogout={onLogout} notify={notify} />}
       </main>
+
+      {toastMsg && <div className="toast" role="status">{toastMsg}</div>}
     </div>
   );
 }
@@ -107,6 +158,7 @@ function App() {
   const [authed, setAuthed] = useState(null);
 
   useEffect(() => {
+    document.documentElement.dataset.theme = "dark";
     api("/api/auth/check").then(() => setAuthed(true)).catch(() => setAuthed(false));
     setUnauthorizedHandler(() => setAuthed(false));
   }, []);
@@ -116,7 +168,19 @@ function App() {
     setAuthed(false);
   }
 
-  if (authed === null) return <div className="login-wrap"><div className="login-card"><h1>markovsrouter</h1><p className="login-sub">Loading…</p></div></div>;
+  if (authed === null) {
+    return (
+      <div className="login-wrap">
+        <div className="login-card">
+          <div className="login-brand-row">
+            <BrandLogo size={34} />
+            <h1>markovsrouter</h1>
+          </div>
+          <p className="login-sub">Loading workspace…</p>
+        </div>
+      </div>
+    );
+  }
   if (!authed) return <Login onLogin={() => setAuthed(true)} />;
   return <Shell onLogout={logout} />;
 }
