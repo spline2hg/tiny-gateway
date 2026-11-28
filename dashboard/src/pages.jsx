@@ -55,6 +55,7 @@ function Modal({ title, onClose, children }) {
   );
 }
 
+// Simple vertical bars: ok requests with an error segment at the bottom (analytics reference style)
 function splinePath(pts) {
   const n = pts.length;
   if (n < 2) return n === 1 ? `M${pts[0][0]},${pts[0][1]}` : "";
@@ -85,19 +86,23 @@ function splinePath(pts) {
   return d;
 }
 
-// Smooth gradient area spline chart with interactive crosshair tooltip
-function LineChart({ series, labels, rawBuckets, height = 210 }) {
+// Smooth line chart for request volume: muted colours, soft area fill, crosshair tooltip
+function RequestsLine({ series, labels, rawBuckets }) {
   const [hoverIdx, setHoverIdx] = useState(null);
-  const W = 820;
-  const H = height;
-  const PADL = 44;
-  const PADR = 14;
-  const PADT = 14;
-  const PADB = 24;
-  const n = labels.length;
+  const n = series.length;
   if (!n) return <div className="chart-empty">No requests in this range</div>;
 
-  const max = Math.max(...series.flatMap((s) => s.points), 1);
+  const W = 820;
+  const H = 220;
+  const PADL = 46;
+  const PADR = 16;
+  const PADT = 18;
+  const PADB = 26;
+  const lines = [
+    { key: "req", label: "Requests", color: "var(--viz-req)", points: series.map((d) => d.c || 0), area: true },
+    { key: "err", label: "Errors", color: "var(--viz-err)", points: series.map((d) => d.e || 0), area: false },
+  ];
+  const max = Math.max(...lines.flatMap((s) => s.points), 1);
   const x = (i) => (n === 1 ? (PADL + W - PADR) / 2 : PADL + (i * (W - PADL - PADR)) / (n - 1));
   const y = (v) => H - PADB - (v / max) * (H - PADT - PADB);
   const ticks = [0, 0.25, 0.5, 0.75, 1];
@@ -125,8 +130,8 @@ function LineChart({ series, labels, rawBuckets, height = 210 }) {
       {hoverIdx !== null && (
         <div className="chart-tooltip" style={{ left: `${tipLeftPct}%` }}>
           <div className="chart-tooltip-head">{rawBuckets?.[hoverIdx] || labels[hoverIdx]}</div>
-          {series.map((s) => (
-            <div className="chart-tooltip-row" key={s.name}>
+          {lines.map((s) => (
+            <div className="chart-tooltip-row" key={s.key}>
               <span className="chart-tooltip-k">
                 <span className="dot" style={{ width: 7, height: 7, borderRadius: "50%", background: s.color }} />
                 {s.label}
@@ -136,81 +141,35 @@ function LineChart({ series, labels, rawBuckets, height = 210 }) {
           ))}
         </div>
       )}
-      <svg
-        viewBox={`0 0 ${W} ${H}`}
-        className="chart-svg chart"
-        role="img"
-        onMouseMove={onMove}
-        onMouseLeave={() => setHoverIdx(null)}
-      >
-        <defs>
-          {series.map((s) => (
-            <linearGradient key={s.name} id={`grad-${s.name}`} x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor={s.color} stopOpacity="0.42" />
-              <stop offset="65%" stopColor={s.color} stopOpacity="0.12" />
-              <stop offset="100%" stopColor={s.color} stopOpacity="0" />
-            </linearGradient>
-          ))}
-        </defs>
-
+      <svg viewBox={`0 0 ${W} ${H}`} className="chart-svg chart" role="img" onMouseMove={onMove} onMouseLeave={() => setHoverIdx(null)}>
         {ticks.map((f) => (
           <g key={f}>
-            <line
-              x1={PADL}
-              x2={W - PADR}
-              y1={y(max * f)}
-              y2={y(max * f)}
-              className="grid"
-              strokeDasharray={f ? "3 4" : ""}
-            />
+            <line x1={PADL} x2={W - PADR} y1={y(max * f)} y2={y(max * f)} className="grid" strokeDasharray={f ? "0" : ""} />
             <text x={PADL - 8} y={y(max * f) + 4} textAnchor="end">
               {fmtNum(max * f)}
             </text>
           </g>
         ))}
 
-        {hoverIdx !== null && (
-          <line
-            x1={x(hoverIdx)}
-            x2={x(hoverIdx)}
-            y1={PADT}
-            y2={H - PADB}
-            stroke="rgba(255,255,255,0.22)"
-            strokeDasharray="3 3"
-          />
-        )}
+        {hoverIdx !== null && <line className="chart-crosshair" x1={x(hoverIdx)} x2={x(hoverIdx)} y1={PADT} y2={H - PADB} />}
 
-        {series.map((s) => {
+        {lines.map((s) => {
           const pts = s.points.map((v, i) => [x(i), y(v)]);
-          const line = splinePath(pts);
+          const path = splinePath(pts);
           const firstX = pts[0][0];
           const lastX = pts[n - 1][0];
-          const last = pts[n - 1];
           return (
-            <g key={s.name}>
-              {n > 1 && (
-                <path d={`${line} L${lastX},${H - PADB} L${firstX},${H - PADB} Z`} fill={`url(#grad-${s.name})`} />
-              )}
-              <path
-                d={line}
-                fill="none"
-                stroke={s.color}
-                strokeWidth="2.5"
-                strokeLinecap="round"
-                style={s.glow ? { filter: `drop-shadow(0 0 6px ${s.glow})` } : undefined}
-              />
-              {last && s.points[n - 1] > 0 && hoverIdx === null && (
-                <circle cx={last[0]} cy={last[1]} r="3.5" fill={s.color} stroke="var(--paper-raised)" strokeWidth="1.5" />
-              )}
-              {hoverIdx !== null && (
-                <circle
-                  cx={pts[hoverIdx][0]}
-                  cy={pts[hoverIdx][1]}
-                  r="4.5"
+            <g key={s.key}>
+              {s.area && n > 1 && (
+                <path
+                  d={`${path} L${lastX},${H - PADB} L${firstX},${H - PADB} Z`}
                   fill={s.color}
-                  stroke="var(--paper-raised)"
-                  strokeWidth="2"
+                  fillOpacity="0.08"
                 />
+              )}
+              <path d={path} fill="none" stroke={s.color} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+              {hoverIdx !== null && (
+                <circle cx={x(hoverIdx)} cy={y(s.points[hoverIdx])} r="4" fill={s.color} stroke="var(--surface)" strokeWidth="2" />
               )}
             </g>
           );
@@ -218,7 +177,7 @@ function LineChart({ series, labels, rawBuckets, height = 210 }) {
 
         {labels.map((l, i) =>
           i % step === 0 ? (
-            <text key={i} x={x(i)} y={H - 5} textAnchor="middle">
+            <text key={i} x={x(i)} y={H - 6} textAnchor="middle">
               {l}
             </text>
           ) : null
@@ -317,36 +276,38 @@ function TokenBarsChart({ series, labels }) {
   );
 }
 
-const MODEL_COLORS = ["var(--c-blue)", "var(--c-purple)", "var(--c-teal)", "var(--c-amber)"];
-
-// Stacked bar rows: usage by model with vivid palette
+// Model usage meters: rank, name, cached/total metrics, rounded track (meter design)
 function StackedBars({ rows }) {
   if (!rows.length) return <div className="chart-empty">No model usage yet</div>;
   const max = Math.max(...rows.map((r) => r.total), 1);
   return (
-    <div>
-      {rows.map((r, idx) => (
-        <div className="bar-row" key={r.label} title={r.title || r.label}>
-          <span className="bar-model">
-            <span className="bar-label" title={r.label}>
-              {r.label}
+    <div className="meter-list">
+      {rows.map((r, i) => (
+        <div className="meter-row" key={r.label}>
+          <div className="meter-top">
+            <span className="meter-name">
+              <span className="meter-rank">{i + 1}</span>
+              <span className="meter-model-text" title={r.label}>
+                <span className="meter-provider">{r.provider}/</span>
+                {r.label.slice(r.label.indexOf("/") + 1)}
+              </span>
             </span>
-          </span>
-          <span className="bar-track">
-            {r.segs.map((s, i) =>
+            <span className="meter-metrics">
+              {r.cached > 0 && <span className="meter-meta">{fmtNum(r.cached)} cached</span>}
+              <span className="meter-val">{fmtNum(r.total)}</span>
+            </span>
+          </div>
+          <div className="meter-track">
+            {r.segs.map((s, si) =>
               s.v > 0 ? (
                 <span
-                  key={i}
-                  className="bar-seg"
-                  style={{
-                    width: `${Math.max(2, (s.v / max) * 100)}%`,
-                    background: s.color || MODEL_COLORS[idx % MODEL_COLORS.length],
-                  }}
+                  key={si}
+                  className="meter-seg"
+                  style={{ width: `${Math.max(2, (s.v / max) * 100)}%`, background: s.color }}
                 />
               ) : null
             )}
-          </span>
-          <span className="bar-val">{fmtNum(r.total)}</span>
+          </div>
         </div>
       ))}
     </div>
@@ -476,14 +437,15 @@ export function Overview({ notify }) {
   const labels = data.series.map((s) => (range <= 48 ? s.b.slice(11, 16) : s.b.slice(5)));
   const rawBuckets = data.series.map((s) => s.b.replace("T", " "));
 
-  const modelRows = data.by_model.map((m, idx) => {
+  const modelRows = data.by_model.map((m) => {
     const uncached = Math.max(0, m.t - m.kt);
     return {
       provider: m.provider,
       label: `${m.provider}/${m.model}`,
       total: m.t,
+      cached: m.kt,
       segs: [
-        ...(uncached > 0 ? [{ v: uncached, color: MODEL_COLORS[idx % MODEL_COLORS.length] }] : []),
+        ...(uncached > 0 ? [{ v: uncached, color: "var(--c-blue)" }] : []),
         ...(m.kt > 0 ? [{ v: m.kt, color: "var(--c-green)" }] : []),
       ],
     };
@@ -581,14 +543,7 @@ export function Overview({ notify }) {
           </div>
 
           {chartMode === "requests" ? (
-            <LineChart
-              labels={labels}
-              rawBuckets={rawBuckets}
-              series={[
-                { name: "req", label: "Requests", color: "var(--c-blue)", glow: "rgba(37, 99, 235, 0.35)", points: data.series.map((s) => s.c) },
-                { name: "err", label: "Errors", color: "var(--c-red)", glow: "rgba(224, 49, 49, 0.3)", points: data.series.map((s) => s.e) },
-              ]}
-            />
+            <RequestsLine series={data.series} labels={labels} rawBuckets={rawBuckets} />
           ) : (
             <TokenBarsChart series={data.series} labels={labels} />
           )}

@@ -1,7 +1,10 @@
 {
-  "name": "markovsrouter",
+  "name": "tiny-gateway",
   "compatibility_date": "2025-11-01",
   "pages_build_output_dir": "dashboard/dist",
+  "vars": {
+    "AUTH_MODE": "single"
+  },
   "d1_databases": [
     {
       "binding": "DB",

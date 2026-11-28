@@ -2,7 +2,9 @@ import catalog from "./catalog.json";
 
 const RETRYABLE = new Set([401, 403, 408, 425, 429, 500, 502, 503, 504]);
 const COOKIE_NAME = "rt_admin";
+const COOKIE_USER = "rt_user";
 const RETENTION_MS = 90 * 24 * 3600 * 1000;
+const COOKIE_MAX_AGE = 365 * 24 * 3600; // 1 year
 
 // provider_models + providers.key_strategy are created lazily so deploys without a schema run keep working
 let tablesEnsured = null;
@@ -21,6 +23,31 @@ function ensureTables(env) {
       ).run().catch(() => {});
       await env.DB.prepare("ALTER TABLE providers ADD COLUMN key_strategy TEXT NOT NULL DEFAULT 'ordered'").run().catch(() => {});
       await env.DB.prepare("ALTER TABLE providers ADD COLUMN rr_batch INTEGER NOT NULL DEFAULT 1").run().catch(() => {});
+      // multi-user support: users table + scoping columns
+      await env.DB.prepare("CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, name TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL)").run().catch(() => {});
+      await env.DB.prepare("ALTER TABLE providers ADD COLUMN user_id TEXT NOT NULL DEFAULT ''").run().catch(() => {});
+      await env.DB.prepare("ALTER TABLE client_tokens ADD COLUMN user_id TEXT NOT NULL DEFAULT ''").run().catch(() => {});
+      // slug uniqueness becomes per-user (SQLite cannot drop the old UNIQUE constraint, so migrate)
+      const info = await env.DB.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='providers'").first().catch(() => null);
+      if (info?.sql && /slug\s+TEXT\s+NOT\s+NULL\s+UNIQUE/i.test(info.sql)) {
+        await env.DB.batch([
+          env.DB.prepare(`CREATE TABLE providers_mig (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id TEXT NOT NULL DEFAULT '',
+            slug TEXT NOT NULL, name TEXT NOT NULL, base_url TEXT NOT NULL,
+            auth_scheme TEXT NOT NULL DEFAULT 'bearer',
+            key_strategy TEXT NOT NULL DEFAULT 'ordered',
+            rr_batch INTEGER NOT NULL DEFAULT 1,
+            created_at INTEGER NOT NULL,
+            UNIQUE(user_id, slug)
+          )`),
+          env.DB.prepare(`INSERT INTO providers_mig (id,user_id,slug,name,base_url,auth_scheme,key_strategy,rr_batch,created_at)
+            SELECT id, COALESCE(user_id,''), slug, name, base_url, auth_scheme,
+              COALESCE(key_strategy,'ordered'), COALESCE(rr_batch,1), created_at FROM providers`),
+          env.DB.prepare("DROP TABLE providers"),
+          env.DB.prepare("ALTER TABLE providers_mig RENAME TO providers"),
+        ]).catch(() => {});
+      }
     })();
   }
   return tablesEnsured;
@@ -41,10 +68,12 @@ function rotateKeys(keys, provider) {
 // ---------- helpers ----------
 
 function json(data, status = 200, headers = {}) {
-  return new Response(JSON.stringify(data), {
-    status,
-    headers: { "content-type": "application/json", ...headers },
-  });
+  const h = new Headers({ "content-type": "application/json" });
+  for (const [k, v] of Object.entries(headers)) {
+    if (Array.isArray(v)) v.forEach((x) => h.append(k, x));
+    else h.set(k, v);
+  }
+  return new Response(JSON.stringify(data), { status, headers: h });
 }
 
 function openaiError(status, message, type = "invalid_request_error") {
@@ -132,8 +161,8 @@ async function checkClientToken(request, env) {
   if (auth.toLowerCase().startsWith("bearer ")) token = auth.slice(7).trim();
   else if (alt) token = alt.trim();
   if (!token) return { ok: false };
-  const row = await env.DB.prepare("SELECT id FROM client_tokens WHERE token=? AND active=1").bind(token).first();
-  return row ? { ok: true, id: row.id } : { ok: false };
+  const row = await env.DB.prepare("SELECT id, COALESCE(user_id,'') AS uid FROM client_tokens WHERE token=? AND active=1").bind(token).first();
+  return row ? { ok: true, id: row.id, uid: row.uid } : { ok: false };
 }
 
 function upstreamHeaders(provider, key) {
@@ -171,7 +200,7 @@ async function handleChat(request, env, ctx) {
   const slash = model.indexOf("/");
   if (slash <= 0) return openaiError(400, `Model must be 'provider/model' (e.g. 'mistral/mistral-small-latest').`);
   const prefix = model.slice(0, slash).toLowerCase();
-  const provider = await env.DB.prepare("SELECT * FROM providers WHERE slug=?").bind(prefix).first();
+  const provider = await env.DB.prepare("SELECT * FROM providers WHERE slug=? AND user_id=?").bind(prefix, auth.uid).first();
   if (!provider) return openaiError(400, `No provider matched '${prefix}'. Add it in the dashboard first.`);
   const upstreamModel = model.slice(slash + 1);
 
@@ -332,7 +361,14 @@ function adminCookie(value) {
   if (value === null) {
     return `${COOKIE_NAME}=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0`;
   }
-  return `${COOKIE_NAME}=${encodeURIComponent(value)}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=604800`;
+  return `${COOKIE_NAME}=${encodeURIComponent(value)}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=${COOKIE_MAX_AGE}`;
+}
+
+function userCookie(value) {
+  if (value === null) {
+    return `${COOKIE_USER}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0`;
+  }
+  return `${COOKIE_USER}=${encodeURIComponent(value)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${COOKIE_MAX_AGE}`;
 }
 
 async function handleAdmin(request, env, ctx, url) {
@@ -350,17 +386,42 @@ async function handleAdmin(request, env, ctx, url) {
     return json({ ok: true }, 200, { "set-cookie": adminCookie(token) });
   }
   if (path === "/api/auth/logout" && request.method === "POST") {
-    return json({ ok: true }, 200, { "set-cookie": adminCookie(null) });
+    return json({ ok: true }, 200, { "set-cookie": [adminCookie(null), userCookie(null)] });
   }
   if (path === "/api/auth/check") {
-    return (await isAdmin(request, env)) ? json({ ok: true }) : json({ error: "unauthorized" }, 401);
+    const multi = env.AUTH_MODE === "multi";
+    if (multi) {
+      await ensureTables(env);
+      const c = getCookie(request, COOKIE_USER);
+      const u = c ? await env.DB.prepare("SELECT id FROM users WHERE id=?").bind(c).first().catch(() => null) : null;
+      return u ? json({ mode: "multi", authed: true, id: u.id }) : json({ mode: "multi", authed: false }, 401);
+    }
+    return (await isAdmin(request, env)) ? json({ mode: "single", authed: true }) : json({ mode: "single", authed: false }, 401);
+  }
+  if (path === "/api/auth/user" && request.method === "POST") {
+    const b = await request.json().catch(() => ({}));
+    const id = String(b.id || "").trim().toLowerCase().replace(/[^a-z0-9-]/g, "").slice(0, 40);
+    if (!/^[a-z0-9-]{2,40}$/.test(id)) return json({ error: "Pick an id with 2-40 characters: a-z, 0-9, -." }, 400);
+    await ensureTables(env);
+    await env.DB.prepare("INSERT INTO users (id, name, created_at) VALUES (?,?,?) ON CONFLICT(id) DO NOTHING")
+      .bind(id, String(b.name || id).slice(0, 60), Date.now()).run();
+    return json({ ok: true, id }, 200, { "set-cookie": userCookie(id) });
   }
 
-  // ----- everything below requires admin cookie -----
-  if (!(await isAdmin(request, env))) return json({ error: "unauthorized" }, 401);
-  await ensureTables(env);
+  // ----- everything below requires auth: admin secret (single) or user id cookie (multi) -----
   const db = env.DB;
   const method = request.method;
+  let uid = null;
+  if (env.AUTH_MODE === "multi") {
+    const c = getCookie(request, COOKIE_USER);
+    const u = c ? await db.prepare("SELECT id FROM users WHERE id=?").bind(c).first().catch(() => null) : null;
+    if (!u) return json({ error: "unauthorized" }, 401);
+    uid = c;
+  } else if (!(await isAdmin(request, env))) {
+    return json({ error: "unauthorized" }, 401);
+  }
+  await ensureTables(env);
+  const tokScope = uid ? " AND token_id IN (SELECT id FROM client_tokens WHERE user_id=?)" : "";
 
   if (path === "/api/admin/catalog" && method === "GET") {
     return json(catalog);
@@ -376,32 +437,32 @@ async function handleAdmin(request, env, ctx, url) {
         COALESCE(SUM(cached_tokens),0) kt, COALESCE(SUM(reasoning_tokens),0) rt,
         COALESCE(AVG(latency_ms),0) al, COALESCE(AVG(ttfb_ms),0) at,
         SUM(CASE WHEN status>=400 OR status=0 THEN 1 ELSE 0 END) errs
-       FROM requests WHERE ts>?`
-    ).bind(since).first();
+       FROM requests WHERE ts>?${tokScope}`
+    ).bind(...(uid ? [since, uid] : [since])).first();
     const series = (
       await db.prepare(
         `SELECT strftime('${bucket}', ts/1000, 'unixepoch') b, COUNT(*) c,
           SUM(CASE WHEN status>=400 OR status=0 THEN 1 ELSE 0 END) e,
           COALESCE(SUM(prompt_tokens),0) pt, COALESCE(SUM(completion_tokens),0) ct,
           COALESCE(SUM(cached_tokens),0) kt
-         FROM requests WHERE ts>? GROUP BY b ORDER BY b`
-      ).bind(since).all()
+         FROM requests WHERE ts>?${tokScope} GROUP BY b ORDER BY b`
+      ).bind(...(uid ? [since, uid] : [since])).all()
     ).results;
     const byModel = (
       await db.prepare(
         `SELECT provider, model, COUNT(*) c, COALESCE(SUM(prompt_tokens+completion_tokens),0) t,
           COALESCE(SUM(cached_tokens),0) kt, COALESCE(AVG(latency_ms),0) l,
           SUM(CASE WHEN status>=400 OR status=0 THEN 1 ELSE 0 END) e
-         FROM requests WHERE ts>? GROUP BY provider, model ORDER BY t DESC LIMIT 10`
-      ).bind(since).all()
+         FROM requests WHERE ts>?${tokScope} GROUP BY provider, model ORDER BY t DESC LIMIT 10`
+      ).bind(...(uid ? [since, uid] : [since])).all()
     ).results;
     const topTokens = (
       await db.prepare(
         `SELECT COALESCE(ct.name, 'unnamed') name, COUNT(*) c,
           COALESCE(SUM(r.prompt_tokens + r.completion_tokens),0) t
          FROM requests r LEFT JOIN client_tokens ct ON ct.id = r.token_id
-         WHERE r.ts>? GROUP BY r.token_id ORDER BY t DESC LIMIT 6`
-      ).bind(since).all()
+         WHERE r.ts>?${uid ? " AND r.token_id IN (SELECT id FROM client_tokens WHERE user_id=?)" : ""} GROUP BY r.token_id ORDER BY t DESC LIMIT 6`
+      ).bind(...(uid ? [since, uid] : [since])).all()
     ).results;
     return json({ range_hours: hours, totals, series, by_model: byModel, top_tokens: topTokens });
   }
@@ -414,6 +475,7 @@ async function handleAdmin(request, env, ctx, url) {
     let where = "";
     if (filter === "error") where = "WHERE r.status>=400 OR r.status=0";
     else if (filter === "ok") where = "WHERE r.status<400";
+    if (uid) where += (where ? " AND" : "WHERE") + " r.token_id IN (SELECT id FROM client_tokens WHERE user_id=?)";
     const rows = (
       await db.prepare(
         `SELECT r.*, ct.name token_name,
@@ -422,19 +484,16 @@ async function handleAdmin(request, env, ctx, url) {
          LEFT JOIN client_tokens ct ON ct.id = r.token_id
          LEFT JOIN provider_keys pk ON pk.id = r.key_id ${where}
          ORDER BY r.id DESC LIMIT ? OFFSET ?`
-      ).bind(limit, offset).all()
+      ).bind(...(uid ? [uid, limit, offset] : [limit, offset])).all()
     ).results;
     return json({ requests: rows });
   }
 
   // ----- providers CRUD -----
   if (path === "/api/admin/providers" && method === "GET") {
-    const rows = (
-      await db.prepare(
-        `SELECT p.*, COUNT(CASE WHEN k.enabled=1 THEN 1 END) active_keys, COUNT(k.id) total_keys
-         FROM providers p LEFT JOIN provider_keys k ON k.provider_id=p.id GROUP BY p.id ORDER BY p.slug`
-      ).all()
-    ).results;
+    const q = `SELECT p.*, COUNT(CASE WHEN k.enabled=1 THEN 1 END) active_keys, COUNT(k.id) total_keys
+     FROM providers p LEFT JOIN provider_keys k ON k.provider_id=p.id ${uid ? "WHERE p.user_id=?" : ""} GROUP BY p.id ORDER BY p.slug`;
+    const rows = (await (uid ? db.prepare(q).bind(uid) : db.prepare(q)).all()).results;
     return json({ providers: rows });
   }
   if (path === "/api/admin/providers" && method === "POST") {
@@ -446,8 +505,8 @@ async function handleAdmin(request, env, ctx, url) {
     if (!/^[a-z0-9-]{1,40}$/.test(slug)) return json({ error: "Invalid slug (a-z, 0-9, -)." }, 400);
     if (!/^https:\/\/[a-z0-9.-]+[a-z0-9]/i.test(baseUrl)) return json({ error: "base_url must be a valid https URL." }, 400);
     try {
-      const r = await db.prepare("INSERT INTO providers (slug,name,base_url,auth_scheme,created_at) VALUES (?,?,?,?,?)")
-        .bind(slug, name, baseUrl, scheme, Date.now()).run();
+      const r = await db.prepare("INSERT INTO providers (user_id,slug,name,base_url,auth_scheme,created_at) VALUES (?,?,?,?,?,?)")
+        .bind(uid || "", slug, name, baseUrl, scheme, Date.now()).run();
       return json({ ok: true, id: r.meta.last_row_id });
     } catch (e) {
       return json({ error: "Provider slug already exists." }, 409);
@@ -458,7 +517,7 @@ async function handleAdmin(request, env, ctx, url) {
     const id = Number(provMatch[1]);
     if (method === "PATCH") {
       const b = await request.json().catch(() => ({}));
-      const cur = await db.prepare("SELECT * FROM providers WHERE id=?").bind(id).first();
+      const cur = await db.prepare("SELECT * FROM providers WHERE id=?" + (uid ? " AND user_id=?" : "")).bind(...(uid ? [id, uid] : [id])).first();
       if (!cur) return json({ error: "not found" }, 404);
       const name = b.name !== undefined ? String(b.name).slice(0, 80) : cur.name;
       const baseUrl = b.base_url !== undefined ? String(b.base_url).trim().replace(/\/+$/, "") : cur.base_url;
@@ -471,6 +530,8 @@ async function handleAdmin(request, env, ctx, url) {
       return json({ ok: true });
     }
     if (method === "DELETE") {
+      const owns = await db.prepare("SELECT id FROM providers WHERE id=?" + (uid ? " AND user_id=?" : "")).bind(...(uid ? [id, uid] : [id])).first();
+      if (!owns) return json({ error: "not found" }, 404);
       await db.prepare("DELETE FROM provider_keys WHERE provider_id=?").bind(id).run();
       await db.prepare("DELETE FROM providers WHERE id=?").bind(id).run();
       await db.prepare("DELETE FROM provider_models WHERE provider_id=?").bind(id).run();
@@ -482,7 +543,7 @@ async function handleAdmin(request, env, ctx, url) {
   const modelsMatch = path.match(/^\/api\/admin\/providers\/(\d+)\/models$/);
   if (modelsMatch) {
     const pid = Number(modelsMatch[1]);
-    const p = await db.prepare("SELECT * FROM providers WHERE id=?").bind(pid).first();
+    const p = await db.prepare("SELECT * FROM providers WHERE id=?" + (uid ? " AND user_id=?" : "")).bind(...(uid ? [pid, uid] : [pid])).first();
     if (!p) return json({ error: "not found" }, 404);
     await ensureTables(env);
     if (method === "GET") {
@@ -502,7 +563,7 @@ async function handleAdmin(request, env, ctx, url) {
   const refreshMatch = path.match(/^\/api\/admin\/providers\/(\d+)\/models\/refresh$/);
   if (refreshMatch && method === "POST") {
     const pid = Number(refreshMatch[1]);
-    const p = await db.prepare("SELECT * FROM providers WHERE id=?").bind(pid).first();
+    const p = await db.prepare("SELECT * FROM providers WHERE id=?" + (uid ? " AND user_id=?" : "")).bind(...(uid ? [pid, uid] : [pid])).first();
     if (!p) return json({ error: "not found" }, 404);
     const key = await db.prepare("SELECT key FROM provider_keys WHERE provider_id=? AND enabled=1 ORDER BY id LIMIT 1").bind(pid).first();
     if (!key) return json({ error: "Provider has no enabled keys." }, 400);
@@ -529,14 +590,15 @@ async function handleAdmin(request, env, ctx, url) {
   const modelMatch = path.match(/^\/api\/admin\/models\/(\d+)$/);
   if (modelMatch) {
     const id = Number(modelMatch[1]);
+    const scope = uid ? " AND provider_id IN (SELECT id FROM providers WHERE user_id=?)" : "";
     if (method === "PATCH") {
       const b = await request.json().catch(() => ({}));
       const enabled = b.enabled === false || b.enabled === 0 ? 0 : 1;
-      await db.prepare("UPDATE provider_models SET enabled=? WHERE id=?").bind(enabled, id).run();
+      await db.prepare("UPDATE provider_models SET enabled=? WHERE id=?" + scope).bind(...(uid ? [enabled, id, uid] : [enabled, id])).run();
       return json({ ok: true });
     }
     if (method === "DELETE") {
-      await db.prepare("DELETE FROM provider_models WHERE id=?").bind(id).run();
+      await db.prepare("DELETE FROM provider_models WHERE id=?" + scope).bind(...(uid ? [id, uid] : [id])).run();
       return json({ ok: true });
     }
   }
@@ -548,8 +610,8 @@ async function handleAdmin(request, env, ctx, url) {
               p.slug provider, substr(k.key,1,4) || '…' || substr(k.key,-4) masked
              FROM provider_keys k JOIN providers p ON p.id=k.provider_id`;
     const rows = pid
-      ? (await db.prepare(q + " WHERE k.provider_id=? ORDER BY k.id").bind(Number(pid)).all()).results
-      : (await db.prepare(q + " ORDER BY k.id").all()).results;
+      ? (await db.prepare(q + ` WHERE k.provider_id=?${uid ? " AND p.user_id=?" : ""} ORDER BY k.id`).bind(...(uid ? [Number(pid), uid] : [Number(pid)])).all()).results
+      : (await db.prepare(q + `${uid ? " WHERE p.user_id=?" : ""} ORDER BY k.id`).bind(...(uid ? [uid] : [])).all()).results;
     return json({ keys: rows });
   }
   if (path === "/api/admin/keys" && method === "POST") {
@@ -558,7 +620,7 @@ async function handleAdmin(request, env, ctx, url) {
     const key = String(b.key || "").trim();
     const label = String(b.label || "").slice(0, 60);
     if (!pid || !key) return json({ error: "provider_id and key are required." }, 400);
-    const p = await db.prepare("SELECT id FROM providers WHERE id=?").bind(pid).first();
+    const p = await db.prepare("SELECT id FROM providers WHERE id=?" + (uid ? " AND user_id=?" : "")).bind(...(uid ? [pid, uid] : [pid])).first();
     if (!p) return json({ error: "provider not found" }, 404);
     await db.prepare("INSERT INTO provider_keys (provider_id,label,key,created_at) VALUES (?,?,?,?)")
       .bind(pid, label, key, Date.now()).run();
@@ -567,21 +629,22 @@ async function handleAdmin(request, env, ctx, url) {
   const keyMatch = path.match(/^\/api\/admin\/keys\/(\d+)$/);
   if (keyMatch) {
     const id = Number(keyMatch[1]);
+    const scope = uid ? " AND provider_id IN (SELECT id FROM providers WHERE user_id=?)" : "";
     if (method === "PATCH") {
       const b = await request.json().catch(() => ({}));
       const enabled = b.enabled === false || b.enabled === 0 ? 0 : 1;
-      await db.prepare("UPDATE provider_keys SET enabled=? WHERE id=?").bind(enabled, id).run();
+      await db.prepare("UPDATE provider_keys SET enabled=? WHERE id=?" + scope).bind(...(uid ? [enabled, id, uid] : [enabled, id])).run();
       return json({ ok: true });
     }
     if (method === "DELETE") {
-      await db.prepare("DELETE FROM provider_keys WHERE id=?").bind(id).run();
+      await db.prepare("DELETE FROM provider_keys WHERE id=?" + scope).bind(...(uid ? [id, uid] : [id])).run();
       return json({ ok: true });
     }
   }
 
   // ----- client tokens CRUD -----
   if (path === "/api/admin/tokens" && method === "GET") {
-    const rows = (await db.prepare("SELECT id, token, name, active, created_at, last_used FROM client_tokens ORDER BY id").all()).results;
+    const rows = (await db.prepare("SELECT id, token, name, active, created_at, last_used FROM client_tokens" + (uid ? " WHERE user_id=? ORDER BY id" : " ORDER BY id")).bind(...(uid ? [uid] : [])).all()).results;
     return json({ tokens: rows });
   }
   if (path === "/api/admin/tokens" && method === "POST") {
@@ -590,20 +653,21 @@ async function handleAdmin(request, env, ctx, url) {
     const bytes = new Uint8Array(24);
     crypto.getRandomValues(bytes);
     const token = "rt_" + Array.from(bytes, (x) => x.toString(16).padStart(2, "0")).join("");
-    await db.prepare("INSERT INTO client_tokens (token,name,created_at) VALUES (?,?,?)").bind(token, name, Date.now()).run();
+    await db.prepare("INSERT INTO client_tokens (token,name,user_id,created_at) VALUES (?,?,?,?)").bind(token, name, uid || "", Date.now()).run();
     return json({ ok: true, token });
   }
   const tokMatch = path.match(/^\/api\/admin\/tokens\/(\d+)$/);
   if (tokMatch) {
     const id = Number(tokMatch[1]);
+    const scope = uid ? " AND user_id=?" : "";
     if (method === "PATCH") {
       const b = await request.json().catch(() => ({}));
       const active = b.active === false || b.active === 0 ? 0 : 1;
-      await db.prepare("UPDATE client_tokens SET active=? WHERE id=?").bind(active, id).run();
+      await db.prepare("UPDATE client_tokens SET active=? WHERE id=?" + scope).bind(...(uid ? [active, id, uid] : [active, id])).run();
       return json({ ok: true });
     }
     if (method === "DELETE") {
-      await db.prepare("DELETE FROM client_tokens WHERE id=?").bind(id).run();
+      await db.prepare("DELETE FROM client_tokens WHERE id=?" + scope).bind(...(uid ? [id, uid] : [id])).run();
       return json({ ok: true });
     }
   }

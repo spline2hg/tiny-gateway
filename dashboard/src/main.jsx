@@ -106,9 +106,7 @@ function Shell({ onLogout }) {
               {n.label}
             </button>
           ))}        </nav>
-        <div className="top-actions">
-          <button type="button" className="btn ghost" onClick={onLogout}>Lock</button>
-        </div>
+        <div className="top-actions" />
       </header>
 
       <main className="wrap" id="main">
@@ -125,20 +123,71 @@ function Shell({ onLogout }) {
   );
 }
 
+function PickId({ onDone }) {
+  const [id, setId] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  async function submit(e) {
+    e.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      await api("/api/auth/user", { method: "POST", body: { id: id.trim() } });
+      onDone();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="login-wrap">
+      <form className="login-card" onSubmit={submit}>
+        <div className="login-brand-row">
+          <BrandLogo size={36} />
+          <h1>tiny-gateway</h1>
+        </div>
+        <p className="login-sub">Pick your id. Your providers, keys and logs stay under it.</p>
+        <input
+          autoFocus
+          placeholder="your id, e.g. markov"
+          value={id}
+          onChange={(e) => setId(e.target.value)}
+        />
+        {error && <div className="form-error">{error}</div>}
+        <button className="btn btn-primary btn-block" disabled={busy || id.trim().length < 2}>
+          {busy ? "Setting up…" : "Continue"}
+        </button>
+      </form>
+    </div>
+  );
+}
+
 function App() {
-  const [authed, setAuthed] = useState(null);
+  const [auth, setAuth] = useState(null); // { mode: "single"|"multi", authed: boolean }
+
+  const check = useCallback(() => {
+    fetch("/api/auth/check")
+      .then(async (r) => {
+        const j = await r.json().catch(() => ({}));
+        setAuth({ mode: j.mode || "single", authed: r.ok });
+      })
+      .catch(() => setAuth({ mode: "single", authed: false }));
+  }, []);
 
   useEffect(() => {
-    api("/api/auth/check").then(() => setAuthed(true)).catch(() => setAuthed(false));
-    setUnauthorizedHandler(() => setAuthed(false));
-  }, []);
+    check();
+    setUnauthorizedHandler(check);
+  }, [check]);
 
   async function logout() {
     await api("/api/auth/logout", { method: "POST" }).catch(() => {});
-    setAuthed(false);
+    check();
   }
 
-  if (authed === null) {
+  if (auth === null) {
     return (
       <div className="login-wrap">
         <div className="login-card">
@@ -151,7 +200,9 @@ function App() {
       </div>
     );
   }
-  if (!authed) return <Login onLogin={() => setAuthed(true)} />;
+  if (!auth.authed) {
+    return auth.mode === "multi" ? <PickId onDone={check} /> : <Login onLogin={check} />;
+  }
   return <Shell onLogout={logout} />;
 }
 
