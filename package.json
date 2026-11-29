@@ -5,7 +5,7 @@
     "build": "cd dashboard && npm install --no-fund --no-audit && npm run build && cd .. && npm run bundle",
     "bundle": "esbuild src/worker.js --bundle --format=esm --outfile=dashboard/dist/_worker.js",
     "dev": "npm run build && wrangler pages dev dashboard/dist",
-    "deploy": "npm run build && wrangler pages deploy dashboard/dist --project-name=markovsrouter --branch=production"
+    "deploy": "npm run build && wrangler pages deploy dashboard/dist --project-name=tiny-gateway --branch=production"
   },
   "devDependencies": {
     "esbuild": "^0.24.0",

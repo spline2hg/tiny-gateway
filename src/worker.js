@@ -400,11 +400,17 @@ async function handleAdmin(request, env, ctx, url) {
   }
   if (path === "/api/auth/user" && request.method === "POST") {
     const b = await request.json().catch(() => ({}));
-    const id = String(b.id || "").trim().toLowerCase().replace(/[^a-z0-9-]/g, "").slice(0, 40);
+    // no id given: generate one and set the cookie (auto onboarding)
+    let id = String(b.id || "").trim().toLowerCase().replace(/[^a-z0-9-]/g, "").slice(0, 40);
+    if (!id) {
+      const bytes = new Uint8Array(6);
+      crypto.getRandomValues(bytes);
+      id = "u-" + Array.from(bytes, (x) => x.toString(16).padStart(2, "0")).join("");
+    }
     if (!/^[a-z0-9-]{2,40}$/.test(id)) return json({ error: "Pick an id with 2-40 characters: a-z, 0-9, -." }, 400);
     await ensureTables(env);
     await env.DB.prepare("INSERT INTO users (id, name, created_at) VALUES (?,?,?) ON CONFLICT(id) DO NOTHING")
-      .bind(id, String(b.name || id).slice(0, 60), Date.now()).run();
+      .bind(id, String(b.name || "").slice(0, 60), Date.now()).run();
     return json({ ok: true, id }, 200, { "set-cookie": userCookie(id) });
   }
 
