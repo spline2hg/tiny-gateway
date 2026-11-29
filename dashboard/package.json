@@ -8,8 +8,10 @@
     "build": "vite build"
   },
   "dependencies": {
+    "lucide-react": "^1.83.0",
     "react": "^19.0.0",
-    "react-dom": "^19.0.0"
+    "react-dom": "^19.0.0",
+    "recharts": "^3.11.2"
   },
   "devDependencies": {
     "@vitejs/plugin-react": "^4.3.4",

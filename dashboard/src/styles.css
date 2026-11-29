@@ -83,6 +83,41 @@
   --dur-slow: 340ms;
 }
 
+/* ---------- dark mode (reference dark scheme) ---------- */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --canvas: #191919;
+  --surface: #202020;
+  --surface-2: #2a2a2a;
+  --hairline: #2f2f2f;
+  --hairline-strong: #3d3d3d;
+  --ink: #d4d4d4;
+  --ink-2: #adaba6;
+  --ink-3: #96948e;
+  --accent: #4d8df0;
+  --accent-ink: #7aa9f5;
+  --accent-wash: rgba(90, 140, 240, 0.14);
+  --on-accent: #0a1830;
+  --green: #4ac26b;
+  --green-wash: rgba(74, 194, 107, 0.13);
+  --red: #ff6b6b;
+  --red-wash: rgba(255, 107, 107, 0.13);
+  --purple: #9775fa;
+  --purple-wash: rgba(151, 117, 250, 0.15);
+  --amber: #d9a13c;
+  --amber-wash: rgba(217, 161, 60, 0.14);
+  --teal: #52b3ae;
+  --shadow-pop: 0 4px 12px rgba(0, 0, 0, 0.5);
+  --scrim: rgba(0, 0, 0, 0.6);
+  /* charts: lifted for dark canvas */
+  --viz-req: #4d8df0;
+  --viz-err: #e26868;
+  --viz-prompt: #5b8adb;
+  --viz-completion: #9775fa;
+  --viz-cached: #55b384;
+  --viz-latency: #8aa3c4;
+}
+
 * { box-sizing: border-box; }
 html, body, #root { height: 100%; margin: 0; }
 
@@ -196,9 +231,11 @@ a { color: var(--accent-ink); text-decoration-thickness: 1px; text-underline-off
   padding: 20px 20px 0;
   flex-wrap: wrap;
 }
-.brand { display: flex; align-items: center; gap: 12px; }
-.brand h1 { font-size: 22px; line-height: 1.2; letter-spacing: -0.02em; }
-.brand-mark { background: transparent; border: 0; display: grid; place-items: center; flex-shrink: 0; color: var(--accent-ink); }
+.brand { display: flex; align-items: center; gap: 0; }
+.brand-mark { margin-right: 0; }
+.brand h1 { font-size: 22px; line-height: 1.1; letter-spacing: -0.02em; margin: 0; }
+.brand .sub { margin: 0; }
+.brand-mark { background: transparent; border: 0; display: block; flex-shrink: 0; object-fit: contain; transform: translateY(-2px); }
 
 .top-nav { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
 .nav-pill {
@@ -215,6 +252,7 @@ a { color: var(--accent-ink); text-decoration-thickness: 1px; text-underline-off
 .nav-pill.active { background: var(--accent-wash); color: var(--accent-ink); }
 
 .top-actions { display: flex; gap: 6px; }
+.top-actions .icon-only { padding: 6px 9px; }
 
 .wrap {
   max-width: 1080px;
@@ -324,9 +362,26 @@ a { color: var(--accent-ink); text-decoration-thickness: 1px; text-underline-off
   grid-template-columns: 1.12fr 1fr;
   gap: 14px;
   align-items: stretch;
+  margin-bottom: 14px;
 }
 .two-col .card { margin-bottom: 0; }
 @media (max-width: 860px) { .two-col { grid-template-columns: 1fr; } }
+
+/* chart tooltip (recharts) */
+.chart-tip {
+  background: var(--canvas);
+  border: 1px solid var(--hairline-strong);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-pop);
+  padding: 8px 11px;
+  font-size: 12.5px;
+  min-width: 130px;
+}
+.chart-tip-head { font-family: var(--font-mono); font-size: 11px; color: var(--ink-3); margin-bottom: 4px; }
+.chart-tip-row { display: flex; align-items: center; justify-content: space-between; gap: 14px; line-height: 1.6; }
+.chart-tip-k { display: inline-flex; align-items: center; gap: 6px; color: var(--ink-2); }
+.chart-tip-k .dot { width: 7px; height: 7px; border-radius: 99px; display: inline-block; flex-shrink: 0; }
+.chart-tip-v { font-variant-numeric: tabular-nums; font-weight: 600; color: var(--ink); }
 
 /* ---------- charts ---------- */
 .chart-wrap { position: relative; width: 100%; user-select: none; }
@@ -701,18 +756,27 @@ select { cursor: pointer; }
 .form-error { color: var(--red); font-size: 13px; }
 
 /* segmented control: pill chips, not joined boxes */
-.seg { display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.seg {
+  display: inline-flex;
+  align-items: center;
+  background: var(--surface);
+  border: 1px solid var(--hairline-strong);
+  border-radius: var(--radius);
+  padding: 3px;
+  gap: 2px;
+}
 .seg button {
   font: 500 12.5px var(--font-sans);
   cursor: pointer;
   border: none;
-  border-radius: 99px;
-  padding: 4px 12px;
-  background: var(--surface-2);
+  border-radius: 4px;
+  height: 26px;
+  padding: 0 12px;
+  background: transparent;
   color: var(--ink-2);
   transition: background-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }
-.seg button:hover { background: var(--hairline); color: var(--ink); }
+.seg button:hover { color: var(--ink); }
 .seg button.active { background: var(--accent-wash); color: var(--accent-ink); }
 
 .banner { color: var(--green); font-size: 13px; font-weight: 500; }

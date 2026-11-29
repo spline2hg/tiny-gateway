@@ -1,34 +1,8 @@
 import React from "react";
 
-/**
- * Bespoke luminous prism / Markov routing-node emblem for markovsrouter.
- */
+/** tiny-gateway brand mark: blue cat silhouette (dashboard/public/cat.svg) */
 export function BrandLogo({ size = 30 }) {
-  return (
-    <span className="brand-mark" style={{ width: size, height: size }}>
-      <svg
-        width={Math.round(size * 0.62)}
-        height={Math.round(size * 0.62)}
-        viewBox="0 0 24 24"
-        fill="none"
-        xmlns="http://www.w3.org/2000/svg"
-        aria-hidden="true"
-      >
-        <path
-          d="M5 17.5V6.5L12 12.5L19 6.5V17.5"
-          stroke="currentColor"
-          strokeWidth="2.3"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
-        <circle cx="5" cy="6.5" r="2.2" fill="currentColor" />
-        <circle cx="19" cy="6.5" r="2.2" fill="currentColor" />
-        <circle cx="12" cy="12.5" r="2.1" fill="var(--band)" />
-        <circle cx="5" cy="17.5" r="2.2" fill="var(--band)" />
-        <circle cx="19" cy="17.5" r="2.2" fill="var(--band)" />
-      </svg>
-    </span>
-  );
+  return <img className="brand-mark" src="/cat.svg?3" alt="" width={Math.round(size * 0.91)} height={size} />;
 }
 
 export function Icon({ name, size = 17, className = "" }) {
@@ -95,6 +69,19 @@ export function Icon({ name, size = 17, className = "" }) {
           <path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68" />
           <path d="M6.61 6.61A13.53 13.53 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61" />
           <line x1="2" x2="22" y1="2" y2="22" />
+        </svg>
+      );
+    case "sun":
+      return (
+        <svg {...props}>
+          <circle cx="12" cy="12" r="4" />
+          <path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" />
+        </svg>
+      );
+    case "moon":
+      return (
+        <svg {...props}>
+          <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
         </svg>
       );
     case "logout":

@@ -1,6 +1,11 @@
 import React, { useState, useEffect, useCallback, useMemo } from "react";
 import { api, fmtNum, fmtMs, fmtDate } from "./api.js";
 import { Icon } from "./icons.jsx";
+import {
+  ResponsiveContainer, ComposedChart, AreaChart, Area, BarChart, Bar, Line,
+  XAxis, YAxis, CartesianGrid, Tooltip, Legend, PieChart, Pie, Cell,
+  RadarChart, PolarGrid, PolarAngleAxis, PolarRadiusAxis, Radar,
+} from "recharts";
 
 // ---------- shared UI ----------
 
@@ -56,223 +61,115 @@ function Modal({ title, onClose, children }) {
 }
 
 // Simple vertical bars: ok requests with an error segment at the bottom (analytics reference style)
-function splinePath(pts) {
-  const n = pts.length;
-  if (n < 2) return n === 1 ? `M${pts[0][0]},${pts[0][1]}` : "";
-  const xs = pts.map((p) => p[0]);
-  const ys = pts.map((p) => p[1]);
-  const dx = [];
-  const m = [];
-  const s = [];
-  for (let i = 0; i < n - 1; i++) {
-    dx.push(xs[i + 1] - xs[i]);
-    s.push((ys[i + 1] - ys[i]) / (dx[i] || 1));
-  }
-  m[0] = s[0];
-  m[n - 1] = s[n - 2];
-  for (let i = 1; i < n - 1; i++) {
-    if (s[i - 1] * s[i] <= 0) m[i] = 0;
-    else {
-      const w1 = 2 * dx[i] + dx[i - 1];
-      const w2 = dx[i] + 2 * dx[i - 1];
-      m[i] = (w1 + w2) / (w1 / s[i - 1] + w2 / s[i]);
-    }
-  }
-  let d = `M${xs[0]},${ys[0]}`;
-  for (let i = 0; i < n - 1; i++) {
-    const t = (dx[i] || 1) / 3;
-    d += ` C${xs[i] + t},${ys[i] + t * m[i]} ${xs[i + 1] - t},${ys[i + 1] - t * m[i + 1]} ${xs[i + 1]},${ys[i + 1]}`;
-  }
-  return d;
+// ---------- recharts theme (muted telemetry palette, light) ----------
+const THEME_EVENT = "tg-theme";
+
+// Chart palette per theme. SVG attributes can't use CSS vars, so charts read this.
+function palette(theme) {
+  return theme === "dark"
+    ? {
+        grid: "#2f2f2f",
+        axis: "#96948e",
+        req: "#4d8df0",
+        err: "#e26868",
+        prompt: "#5b8adb",
+        completion: "#9775fa",
+        cached: "#55b384",
+        latency: "#8aa3c4",
+        amber: "#d9a13c",
+        teal: "#52b3ae",
+      }
+    : {
+        grid: "#e5e7eb",
+        axis: "#6e7481",
+        req: "#3b6fd8",
+        err: "#c94a4a",
+        prompt: "#4c78c8",
+        completion: "#7c72b8",
+        cached: "#4e9a78",
+        latency: "#647b9c",
+        amber: "#c4882b",
+        teal: "#3f8f8b",
+      };
 }
 
-// Smooth line chart for request volume: muted colours, soft area fill, crosshair tooltip
-function RequestsLine({ series, labels, rawBuckets }) {
-  const [hoverIdx, setHoverIdx] = useState(null);
-  const n = series.length;
-  if (!n) return <div className="chart-empty">No requests in this range</div>;
+// Current document theme ("light"|"dark"), re-rendering charts when toggled.
+function useTheme() {
+  const [theme, setTheme] = useState(() => document.documentElement.dataset.theme || "light");
+  useEffect(() => {
+    const h = () => setTheme(document.documentElement.dataset.theme || "light");
+    window.addEventListener(THEME_EVENT, h);
+    return () => window.removeEventListener(THEME_EVENT, h);
+  }, []);
+  return theme;
+}
 
-  const W = 820;
-  const H = 220;
-  const PADL = 46;
-  const PADR = 16;
-  const PADT = 18;
-  const PADB = 26;
-  const lines = [
-    { key: "req", label: "Requests", color: "var(--viz-req)", points: series.map((d) => d.c || 0), area: true },
-    { key: "err", label: "Errors", color: "var(--viz-err)", points: series.map((d) => d.e || 0), area: false },
-  ];
-  const max = Math.max(...lines.flatMap((s) => s.points), 1);
-  const x = (i) => (n === 1 ? (PADL + W - PADR) / 2 : PADL + (i * (W - PADL - PADR)) / (n - 1));
-  const y = (v) => H - PADB - (v / max) * (H - PADT - PADB);
-  const ticks = [0, 0.25, 0.5, 0.75, 1];
-  const step = Math.max(1, Math.ceil(n / 9));
-
-  function onMove(e) {
-    const rect = e.currentTarget.getBoundingClientRect();
-    const relX = ((e.clientX - rect.left) / rect.width) * W;
-    let best = 0;
-    let bestDist = Infinity;
-    for (let i = 0; i < n; i++) {
-      const dist = Math.abs(x(i) - relX);
-      if (dist < bestDist) {
-        bestDist = dist;
-        best = i;
-      }
-    }
-    setHoverIdx(best);
-  }
-
-  const tipLeftPct = hoverIdx !== null ? Math.min(86, Math.max(14, (x(hoverIdx) / W) * 100)) : 50;
-
+function ChartTip({ active, payload, label, fmt }) {
+  if (!active || !payload || !payload.length) return null;
   return (
-    <div className="chart-wrap">
-      {hoverIdx !== null && (
-        <div className="chart-tooltip" style={{ left: `${tipLeftPct}%` }}>
-          <div className="chart-tooltip-head">{rawBuckets?.[hoverIdx] || labels[hoverIdx]}</div>
-          {lines.map((s) => (
-            <div className="chart-tooltip-row" key={s.key}>
-              <span className="chart-tooltip-k">
-                <span className="dot" style={{ width: 7, height: 7, borderRadius: "50%", background: s.color }} />
-                {s.label}
-              </span>
-              <span className="chart-tooltip-v">{fmtNum(s.points[hoverIdx])}</span>
-            </div>
-          ))}
+    <div className="chart-tip">
+      <div className="chart-tip-head">{label}</div>
+      {payload.map((p) => (
+        <div className="chart-tip-row" key={p.dataKey}>
+          <span className="chart-tip-k">
+            <span className="dot" style={{ background: p.color || p.fill }} />
+            {p.name}
+          </span>
+          <span className="chart-tip-v">{fmt ? fmt(p.value) : fmtNum(p.value)}</span>
         </div>
-      )}
-      <svg viewBox={`0 0 ${W} ${H}`} className="chart-svg chart" role="img" onMouseMove={onMove} onMouseLeave={() => setHoverIdx(null)}>
-        {ticks.map((f) => (
-          <g key={f}>
-            <line x1={PADL} x2={W - PADR} y1={y(max * f)} y2={y(max * f)} className="grid" strokeDasharray={f ? "0" : ""} />
-            <text x={PADL - 8} y={y(max * f) + 4} textAnchor="end">
-              {fmtNum(max * f)}
-            </text>
-          </g>
-        ))}
-
-        {hoverIdx !== null && <line className="chart-crosshair" x1={x(hoverIdx)} x2={x(hoverIdx)} y1={PADT} y2={H - PADB} />}
-
-        {lines.map((s) => {
-          const pts = s.points.map((v, i) => [x(i), y(v)]);
-          const path = splinePath(pts);
-          const firstX = pts[0][0];
-          const lastX = pts[n - 1][0];
-          return (
-            <g key={s.key}>
-              {s.area && n > 1 && (
-                <path
-                  d={`${path} L${lastX},${H - PADB} L${firstX},${H - PADB} Z`}
-                  fill={s.color}
-                  fillOpacity="0.08"
-                />
-              )}
-              <path d={path} fill="none" stroke={s.color} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-              {hoverIdx !== null && (
-                <circle cx={x(hoverIdx)} cy={y(s.points[hoverIdx])} r="4" fill={s.color} stroke="var(--surface)" strokeWidth="2" />
-              )}
-            </g>
-          );
-        })}
-
-        {labels.map((l, i) =>
-          i % step === 0 ? (
-            <text key={i} x={x(i)} y={H - 6} textAnchor="middle">
-              {l}
-            </text>
-          ) : null
-        )}
-      </svg>
+      ))}
     </div>
   );
 }
 
-// ref.html-inspired segmented vertical bars for token usage
-function TokenBarsChart({ series, labels }) {
-  const [hoverIdx, setHoverIdx] = useState(null);
-  if (!series.length) return <div className="chart-empty">No token data in this range</div>;
-
-  const totals = series.map((d) => (d.pt || 0) + (d.ct || 0));
-  const max = Math.max(...totals, 1);
-  const maxPx = 156;
-  const axisStep = Math.max(1, Math.ceil(series.length / 8));
-
+// Requests over time: single ink line with a whisper area fill
+function RequestsChart({ series, labels, height = 240 }) {
+  const C = palette(useTheme());
+  const axisTick = { fontSize: 11, fill: C.axis };
+  const line = C.axis === "#96948e" ? "#d4d4d4" : "#2c3038"; // dark theme: light ink line
+  const data = series.map((d, i) => ({ name: labels[i], req: d.c || 0 }));
   return (
-    <div className="chart-wrap">
-      {hoverIdx !== null && series[hoverIdx] && (
-        <div
-          className="chart-tooltip"
-          style={{
-            left: `${Math.min(86, Math.max(14, ((hoverIdx + 0.5) / series.length) * 100))}%`,
-          }}
-        >
-          <div className="chart-tooltip-head">{series[hoverIdx].b}</div>
-          <div className="chart-tooltip-row">
-            <span className="chart-tooltip-k">
-              <span className="dot" style={{ width: 7, height: 7, borderRadius: "50%", background: "var(--c-blue)" }} />
-              Prompt
-            </span>
-            <span className="chart-tooltip-v">{fmtNum(series[hoverIdx].pt)}</span>
-          </div>
-          <div className="chart-tooltip-row">
-            <span className="chart-tooltip-k">
-              <span className="dot" style={{ width: 7, height: 7, borderRadius: "50%", background: "var(--c-purple)" }} />
-              Completion
-            </span>
-            <span className="chart-tooltip-v">{fmtNum(series[hoverIdx].ct)}</span>
-          </div>
-          <div className="chart-tooltip-row">
-            <span className="chart-tooltip-k">
-              <span className="dot" style={{ width: 7, height: 7, borderRadius: "50%", background: "var(--c-green)" }} />
-              Cached
-            </span>
-            <span className="chart-tooltip-v">{fmtNum(series[hoverIdx].kt)}</span>
-          </div>
-        </div>
-      )}
+    <ResponsiveContainer width="100%" height={height}>
+      <ComposedChart data={data} margin={{ top: 10, right: 8, left: 0, bottom: 0 }}>
+        <defs>
+          <linearGradient id="gReq" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor={line} stopOpacity={0.14} />
+            <stop offset="100%" stopColor={line} stopOpacity={0.01} />
+          </linearGradient>
+        </defs>
+        <CartesianGrid stroke={C.grid} vertical={false} />
+        <XAxis dataKey="name" tick={axisTick} tickLine={false} axisLine={{ stroke: C.grid }} interval="preserveStartEnd" minTickGap={30} />
+        <YAxis tick={axisTick} tickLine={false} axisLine={false} width={42} allowDecimals={false} />
+        <Tooltip content={<ChartTip />} />
+        <Area type="monotone" dataKey="req" name="Total Requests" stroke={line} strokeWidth={2} fill="url(#gReq)" />
+      </ComposedChart>
+    </ResponsiveContainer>
+  );
+}
 
-      <div className="vchart" onMouseLeave={() => setHoverIdx(null)}>
-        {series.map((d, i) => {
-          const uncachedPrompt = Math.max(0, (d.pt || 0) - (d.kt || 0));
-          const cached = d.kt || 0;
-          const completion = d.ct || 0;
-          const segs = [
-            { key: "ct", v: completion, color: "var(--c-purple)" },
-            { key: "pt", v: uncachedPrompt, color: "var(--c-blue)" },
-            { key: "kt", v: cached, color: "var(--c-green)" },
-          ].filter((s) => s.v > 0);
-          const totalH = Math.max(segs.length ? 6 : 0, Math.round(((d.pt + d.ct) / max) * maxPx));
-
-          return (
-            <div
-              key={d.b + i}
-              className="vbar-col"
-              onMouseEnter={() => setHoverIdx(i)}
-            >
-              <div className="vbar-stack" style={{ animationDelay: `${Math.min(i * 30, 420)}ms` }}>
-                {segs.map((s, si) => {
-                  const segH = Math.max(3, Math.round((s.v / Math.max(d.pt + d.ct, 1)) * totalH));
-                  let cls = "vseg ";
-                  if (segs.length === 1) cls += "vseg-solo";
-                  else if (si === 0) cls += "vseg-top";
-                  else if (si === segs.length - 1) cls += "vseg-bot";
-                  else cls += "vseg-mid";
-                  return <div key={s.key} className={cls} style={{ height: `${segH}px`, background: s.color }} />;
-                })}
-              </div>
-            </div>
-          );
-        })}
-      </div>
-
-      <div className="vbar-axis">
-        {labels.map((l, i) => (
-          <span key={i} style={{ opacity: i % axisStep === 0 || i === labels.length - 1 ? 1 : 0 }}>
-            {l}
-          </span>
-        ))}
-      </div>
-    </div>
+// Tokens over time: stacked bars (uncached prompt / completion / cached)
+function TokensChart({ series, labels, height = 240 }) {
+  const C = palette(useTheme());
+  const axisTick = { fontSize: 11, fill: C.axis };
+  const data = series.map((d, i) => ({
+    name: labels[i],
+    prompt: Math.max(0, (d.pt || 0) - (d.kt || 0)),
+    completion: d.ct || 0,
+    cached: d.kt || 0,
+  }));
+  return (
+    <ResponsiveContainer width="100%" height={height}>
+      <BarChart data={data} margin={{ top: 10, right: 8, left: 0, bottom: 0 }}>
+        <CartesianGrid stroke={C.grid} vertical={false} />
+        <XAxis dataKey="name" tick={axisTick} tickLine={false} axisLine={{ stroke: C.grid }} interval="preserveStartEnd" minTickGap={30} />
+        <YAxis tick={axisTick} tickLine={false} axisLine={false} width={52} />
+        <Tooltip content={<ChartTip />} />
+        <Legend wrapperStyle={{ fontSize: 12, color: "#5b616e" }} iconSize={9} />
+        <Bar dataKey="prompt" name="Prompt" stackId="t" fill={C.prompt} />
+        <Bar dataKey="completion" name="Completion" stackId="t" fill={C.completion} />
+        <Bar dataKey="cached" name="Cached" stackId="t" fill={C.cached} />
+      </BarChart>
+    </ResponsiveContainer>
   );
 }
 
@@ -507,12 +404,8 @@ export function Overview({ notify }) {
               {chartMode === "requests" ? (
                 <span className="legend">
                   <span className="legend-item">
-                    <span className="dot" style={{ background: "var(--c-blue)" }} />
-                    Requests
-                  </span>
-                  <span className="legend-item">
-                    <span className="dot" style={{ background: "var(--c-red)" }} />
-                    Errors
+                    <span className="dot" style={{ background: "#2c3038" }} />
+                    Total Requests
                   </span>
                 </span>
               ) : (
@@ -543,9 +436,9 @@ export function Overview({ notify }) {
           </div>
 
           {chartMode === "requests" ? (
-            <RequestsLine series={data.series} labels={labels} rawBuckets={rawBuckets} />
+            <RequestsChart series={data.series} labels={labels} />
           ) : (
-            <TokenBarsChart series={data.series} labels={labels} />
+            <TokensChart series={data.series} labels={labels} />
           )}
         </div>
 
@@ -1589,6 +1482,299 @@ const resp = await client.chat.completions.create({
             </div>
           </div>
           <pre className="code-block">{snippets[lang]}</pre>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ---------- Analytics: advanced observability ----------
+
+export function Analytics({ notify }) {
+  const C = palette(useTheme());
+  const axisTick = { fontSize: 11, fill: C.axis };
+  const PIE_COLORS = [C.req, C.completion, C.cached, C.latency, C.amber, C.teal];
+  const [range, setRange] = useState(24);
+  const [data, setData] = useState(null);
+  const [err, setErr] = useState("");
+
+  const load = useCallback(async () => {
+    try {
+      const d = await api(`/api/admin/overview?range=${range}`);
+      setData(d);
+      setErr("");
+    } catch (e) {
+      setErr(e.message);
+    }
+  }, [range]);
+
+  useEffect(() => {
+    load(false);
+    const t = setInterval(load, 15000);
+    return () => clearInterval(t);
+  }, [load]);
+
+  const labels = useMemo(
+    () => (data ? data.series.map((s) => (range <= 48 ? s.b.slice(11, 16) : s.b.slice(5))) : []),
+    [data, range]
+  );
+
+  // provider share (donut)
+  const providerShare = useMemo(() => {
+    if (!data) return [];
+    const byProv = {};
+    for (const m of data.by_model) byProv[m.provider] = (byProv[m.provider] || 0) + m.t;
+    return Object.entries(byProv)
+      .map(([name, value]) => ({ name, value }))
+      .sort((a, b) => b.value - a.value);
+  }, [data]);
+
+  // model performance radar: top models, requests + latency normalized to 100
+  const radarData = useMemo(() => {
+    if (!data) return [];
+    const models = data.by_model.slice(0, 5);
+    const maxReq = Math.max(...models.map((m) => m.c), 1);
+    const maxLat = Math.max(...models.map((m) => m.l || 0), 1);
+    return models.map((m) => ({
+      model: m.model.length > 14 ? m.model.slice(0, 13) + "…" : m.model,
+      requests: Math.round((m.c / maxReq) * 100),
+      latency: Math.round(((m.l || 0) / maxLat) * 100),
+    }));
+  }, [data]);
+
+  // errors + latency by model
+  // error/success rate over time (Error Analysis)
+  const errorRateData = useMemo(() => {
+    if (!data) return [];
+    return data.series.map((d, i) => {
+      const c = d.c || 0;
+      const e = d.e || 0;
+      const errorRate = c ? Math.round((e / c) * 1000) / 10 : 0;
+      return { name: labels[i], errorRate, successRate: Math.round((100 - errorRate) * 10) / 10 };
+    });
+  }, [data, labels]);
+
+  const modelBars = useMemo(() => {
+    if (!data) return [];
+    return data.by_model.slice(0, 8).map((m) => ({
+      name: m.model.length > 18 ? m.model.slice(0, 17) + "…" : m.model,
+      provider: m.provider,
+      errors: m.e || 0,
+      requests: m.c || 0,
+      errRate: m.c ? Math.round((m.e / m.c) * 1000) / 10 : 0,
+      latency: Math.round(m.l || 0),
+    }));
+  }, [data]);
+
+  const topTokens = useMemo(
+    () => (data ? data.top_tokens.map((t) => ({ name: t.name, tokens: t.t, requests: t.c })) : []),
+    [data]
+  );
+
+  if (!data) {
+    return (
+      <div className="panel-body">
+        <div className="page">
+          <HeroHeader title="Analytics" subtitle="Advanced observability across requests, tokens, latency, and errors." />
+          <div className="chart-empty">{err || "Loading analytics…"}</div>
+        </div>
+      </div>
+    );
+  }
+
+  const t = data.totals;
+  const errRate = t.c ? Math.round((t.errs / t.c) * 1000) / 10 : 0;
+  const cacheRate = t.pt ? Math.round((t.kt / t.pt) * 1000) / 10 : 0;
+
+  return (
+    <div className="panel-body">
+      <div className="page">
+        <HeroHeader
+          title="Analytics"
+          subtitle="Advanced observability across requests, tokens, latency, and errors."
+          actions={
+            <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+              <Seg
+                options={[
+                  ["24h", 24],
+                  ["7d", 168],
+                  ["30d", 720],
+                ]}
+                value={range}
+                onChange={setRange}
+              />
+              <button type="button" className="btn btn-secondary btn-sm" onClick={() => load(false).then?.(() => notify?.("Analytics refreshed"))}>
+                <Icon name="refresh" size={14} />
+                Refresh
+              </button>
+            </div>
+          }
+        />
+
+        <div className="stat-grid">
+          <StatPanel title="Requests" value={fmtNum(t.c)} sub={`${fmtNum(t.errs)} errors · ${errRate}% rate`} />
+          <StatPanel title="Tokens" value={fmtNum(t.pt + t.ct)} sub={`${fmtNum(t.pt)} in · ${fmtNum(t.ct)} out`} />
+          <StatPanel title="Cache hit" value={cacheRate + "%"} sub={`${fmtNum(t.kt)} cached of ${fmtNum(t.pt)}`} />
+          <StatPanel title="Avg latency" value={fmtMs(t.al)} sub={`TTFB ${fmtMs(t.at)}`} />
+          <StatPanel title="Reasoning tokens" value={fmtNum(t.rt)} sub="thinking output" />
+        </div>
+
+        <div className="card">
+          <div className="card-head">
+            <div>
+              <div className="card-title">Traffic</div>
+              <div className="card-sub">Total API requests over the selected range</div>
+            </div>
+          </div>
+          <RequestsChart series={data.series} labels={labels} height={260} />
+        </div>
+
+        <div className="card">
+          <div className="card-head">
+            <div>
+              <div className="card-title">Token composition</div>
+              <div className="card-sub">Prompt, completion, and cached tokens over time</div>
+            </div>
+          </div>
+          <TokensChart series={data.series} labels={labels} height={260} />
+        </div>
+
+        <div className="two-col">
+          <div className="card">
+            <div className="card-head">
+              <div>
+                <div className="card-title">Provider share</div>
+                <div className="card-sub">Token volume by upstream provider</div>
+              </div>
+            </div>
+            {providerShare.length ? (
+              <ResponsiveContainer width="100%" height={240}>
+                <PieChart>
+                  <Tooltip content={<ChartTip />} />
+                  <Legend wrapperStyle={{ fontSize: 12, color: "#5b616e" }} iconSize={9} />
+                  <Pie data={providerShare} dataKey="value" nameKey="name" innerRadius={55} outerRadius={85} paddingAngle={2} strokeWidth={0}>
+                    {providerShare.map((entry, i) => (
+                      <Cell key={entry.name} fill={PIE_COLORS[i % PIE_COLORS.length]} />
+                    ))}
+                  </Pie>
+                </PieChart>
+              </ResponsiveContainer>
+            ) : (
+              <div className="chart-empty">No token data yet</div>
+            )}
+          </div>
+
+          <div className="card">
+            <div className="card-head">
+              <div>
+                <div className="card-title">Model performance</div>
+                <div className="card-sub">Requests and latency, normalized to the busiest model</div>
+              </div>
+            </div>
+            {radarData.length ? (
+              <ResponsiveContainer width="100%" height={240}>
+                <RadarChart data={radarData} outerRadius="75%">
+                  <PolarGrid stroke={C.grid} />
+                  <PolarAngleAxis dataKey="model" tick={{ fontSize: 10, fill: C.axis }} />
+                  <PolarRadiusAxis tick={false} axisLine={false} />
+                  <Tooltip content={<ChartTip />} />
+                  <Legend wrapperStyle={{ fontSize: 12, color: "#5b616e" }} iconSize={9} />
+                  <Radar name="Requests" dataKey="requests" stroke={C.req} fill={C.req} fillOpacity={0.18} />
+                  <Radar name="Latency" dataKey="latency" stroke={C.amber} fill={C.amber} fillOpacity={0.12} />
+                </RadarChart>
+              </ResponsiveContainer>
+            ) : (
+              <div className="chart-empty">No model data yet</div>
+            )}
+          </div>
+        </div>
+
+        <div className="two-col">
+          <div className="card">
+          <div className="card-head">
+            <div>
+              <div className="card-title">Error Analysis</div>
+              <div className="card-sub">Error rates and patterns over time</div>
+            </div>
+          </div>
+          {errorRateData.length ? (
+            <ResponsiveContainer width="100%" height={240}>
+              <AreaChart data={errorRateData} margin={{ top: 10, right: 8, left: 0, bottom: 0 }}>
+                <defs>
+                  <linearGradient id="gErrRate" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="5%" stopColor="#c94a4a" stopOpacity={0.3} />
+                    <stop offset="95%" stopColor="#c94a4a" stopOpacity={0.1} />
+                  </linearGradient>
+                  <linearGradient id="gOkRate" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="5%" stopColor="#4e9a78" stopOpacity={0.3} />
+                    <stop offset="95%" stopColor="#4e9a78" stopOpacity={0.1} />
+                  </linearGradient>
+                </defs>
+                <CartesianGrid strokeDasharray="3 3" stroke={C.grid} vertical={false} />
+                <XAxis dataKey="name" tick={axisTick} tickLine={false} axisLine={false} interval="preserveStartEnd" minTickGap={30} />
+                <YAxis
+                  domain={[0, 100]}
+                  tick={axisTick}
+                  tickLine={false}
+                  axisLine={false}
+                  width={42}
+                  tickFormatter={(v) => `${v}%`}
+                />
+                <Tooltip content={<ChartTip fmt={(v) => v + "%"} />} />
+                <Legend iconType="circle" iconSize={9} wrapperStyle={{ fontSize: 12, color: "#5b616e" }} />
+                <Area type="monotone" dataKey="errorRate" name="errorRate" stroke="#c94a4a" fillOpacity={0.8} fill="url(#gErrRate)" />
+                <Area type="monotone" dataKey="successRate" name="successRate" stroke="#4e9a78" fillOpacity={0.8} fill="url(#gOkRate)" />
+              </AreaChart>
+            </ResponsiveContainer>
+          ) : (
+            <div className="chart-empty">No error data yet</div>
+          )}
+          </div>
+
+          <div className="card">
+            <div className="card-head">
+              <div>
+                <div className="card-title">Latency by model</div>
+                <div className="card-sub">Average response time per model</div>
+              </div>
+            </div>
+            {modelBars.length ? (
+              <ResponsiveContainer width="100%" height={Math.max(160, modelBars.length * 34)}>
+                <BarChart data={modelBars} layout="vertical" margin={{ top: 4, right: 16, left: 8, bottom: 0 }}>
+                  <CartesianGrid stroke={C.grid} horizontal={false} />
+                  <XAxis type="number" tick={axisTick} tickLine={false} axisLine={false} tickFormatter={(v) => fmtMs(v)} />
+                  <YAxis type="category" dataKey="name" tick={{ fontSize: 10, fill: C.axis }} tickLine={false} axisLine={false} width={130} />
+                  <Tooltip content={<ChartTip fmt={fmtMs} />} />
+                  <Bar dataKey="latency" name="Avg latency" fill={C.latency} radius={[0, 4, 4, 0]} barSize={16} />
+                </BarChart>
+              </ResponsiveContainer>
+            ) : (
+              <div className="chart-empty">No latency data yet</div>
+            )}
+          </div>
+        </div>
+
+        <div className="card">
+          <div className="card-head">
+            <div>
+              <div className="card-title">Top API keys</div>
+              <div className="card-sub">Token volume by client key in this range</div>
+            </div>
+          </div>
+          {topTokens.length ? (
+            <ResponsiveContainer width="100%" height={Math.max(140, topTokens.length * 38)}>
+              <BarChart data={topTokens} layout="vertical" margin={{ top: 4, right: 16, left: 8, bottom: 0 }}>
+                <CartesianGrid stroke={C.grid} horizontal={false} />
+                <XAxis type="number" tick={axisTick} tickLine={false} axisLine={false} />
+                <YAxis type="category" dataKey="name" tick={{ fontSize: 11, fill: C.axis }} tickLine={false} axisLine={false} width={140} />
+                <Tooltip content={<ChartTip />} />
+                <Bar dataKey="tokens" name="Tokens" fill={C.completion} radius={[0, 4, 4, 0]} barSize={18} />
+                <Bar dataKey="requests" name="Requests" fill={C.req} radius={[0, 4, 4, 0]} barSize={18} />
+              </BarChart>
+            </ResponsiveContainer>
+          ) : (
+            <div className="chart-empty">No API key usage yet</div>
+          )}
         </div>
       </div>
     </div>
